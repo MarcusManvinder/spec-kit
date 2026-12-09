@@ -173,8 +173,44 @@ def unchanged_by_revision(root: Path, cp: dict[str, Any]) -> bool:
     """True if a revision left every covered document exactly as it was last validated."""
     if not cp["baseline_json"]:
         return False
-    before = json.loads(cp["baseline_json"])
-    return docs.baseline(root, cp["feature"], list(before)) == before
+    return not docs.changes_since(root, cp["feature"], json.loads(cp["baseline_json"]))
+
+
+# ---------------------------------------------------------------------------
+# approval state of each document
+
+# Worst first: one document covered by several checkpoints shows the worst state.
+APPROVAL_STATES = ("changed_since_approval", "changed_while_awaiting_approval", "in_review",
+                   "awaiting_approval", "approved")
+
+
+def approval_state(engine: Orchestrator, root: Path, project_id: str, feature: str) -> dict[str, dict[str, str]]:
+    """{feature-relative path: {"state", "checkpoint"}} for documents a checkpoint has reviewed.
+
+    Compares each document with the version its latest checkpoint put up for
+    approval, not with the last artifact scan, so an approved revision reads as
+    approved and an edit made after approval does not. Documents no checkpoint
+    has reviewed yet are left out.
+    """
+    out: dict[str, dict[str, str]] = {}
+    for kind in docs.KINDS:
+        cp = _latest_checkpoints(engine, project_id, feature).get(kind.kind)
+        if cp is None or not cp["baseline_json"]:
+            continue
+        before = json.loads(cp["baseline_json"])
+        diff = docs.changes_since(root, feature, before, docs.documents(root, feature, kind))
+        for rel in sorted(set(before) | set(diff)):
+            changed = rel in diff
+            if cp["state"] == TaskState.COMPLETED.value:
+                state = "changed_since_approval" if changed else "approved"
+            elif cp["state"] == TaskState.AWAITING_APPROVAL.value:
+                state = "changed_while_awaiting_approval" if changed else "awaiting_approval"
+            else:
+                state = "in_review"
+            held = out.get(rel)
+            if held is None or APPROVAL_STATES.index(state) < APPROVAL_STATES.index(held["state"]):
+                out[rel] = {"state": state, "checkpoint": cp["ref"]}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -216,10 +252,8 @@ def _analyze_feature(engine: Orchestrator, root: Path, project_id: str, feature:
         cp = latest.get(kind.kind)
         if cp is None or not cp["baseline_json"]:
             continue
-        before = json.loads(cp["baseline_json"])
-        now = docs.baseline(root, feature, sorted(set(before) | set(docs.documents(root, feature, kind))))
-        diff = {p: {"approved": before.get(p), "now": now.get(p)}
-                for p in sorted(set(before) | set(now)) if before.get(p) != now.get(p)}
+        diff = docs.changes_since(root, feature, json.loads(cp["baseline_json"]),
+                                  docs.documents(root, feature, kind))
         if not diff:
             continue
         if cp["state"] == TaskState.COMPLETED.value:

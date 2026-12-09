@@ -21,6 +21,7 @@ from .domain import (
 from .engine import Orchestrator, _natural
 from .delivery import service as delivery
 from .quality import service as quality
+from .ports import AdapterError
 from .registry import STAGE_ENVIRONMENT
 
 API_VERSION = 1
@@ -149,13 +150,36 @@ class Api:
         summary = next(s for s in self.stages() if s["stage"] == key)
         kinds = STAGE_ARTIFACT_KINDS.get(key, ())
         deliverables = self.engine._all(
-            "SELECT path, kind, sha256, seen_at FROM artifact_version v WHERE removed_at IS NULL"
+            "SELECT path, feature, kind, sha256, seen_at FROM artifact_version v WHERE removed_at IS NULL"
             " AND id = (SELECT MAX(id) FROM artifact_version WHERE path = v.path)"
             f" AND kind IN ({','.join('?' * len(kinds))}) ORDER BY path", kinds) if kinds else []
+        deliverables = self._with_approval(deliverables)
         checks = [c for c in quality.report(self.engine, self.pid)["checks"] if c["stage"] == key]
         return {**summary, "tasks": [t for t in self._tasks() if t["stage"] == key], "quality": checks,
                 "gate_unmet": [] if summary["released"] else self.engine.stage_gate(self.pid, key),
                 "deliverables": deliverables}
+
+    def _with_approval(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Add whether each document's current content is the approved one (see intake.approval_state)."""
+        from . import intake
+        from .speckit.features import feature_dir
+        states: dict[str, tuple[str, dict[str, dict[str, str]]]] = {}
+        out = []
+        for row in rows:
+            feature, found = row.pop("feature"), None
+            if feature:
+                if feature not in states:
+                    try:
+                        base = feature_dir(self.root, feature).relative_to(self.root).as_posix() + "/"
+                        states[feature] = (base, intake.approval_state(self.engine, self.root, self.pid, feature))
+                    except AdapterError:                     # the feature folder is gone
+                        states[feature] = ("", {})
+                base, by_path = states[feature]
+                if base and row["path"].startswith(base):
+                    found = by_path.get(row["path"][len(base):])
+            out.append({**row, "approval": found["state"] if found else "not_reviewed",
+                        "checkpoint": found["checkpoint"] if found else None})
+        return out
 
     def tasks(self, filters: Mapping[str, str]) -> dict[str, Any]:
         allowed = {"stage", "state", "priority", "agent", "skill", "environment", "column"}

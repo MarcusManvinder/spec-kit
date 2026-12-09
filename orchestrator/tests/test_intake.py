@@ -219,3 +219,64 @@ def test_impact_names_affected_checks_and_deployments(env):
     assert found["changed"]["spec.md"]["approved"] != found["changed"]["spec.md"]["now"]
     assert found["affected"]["checks"] == [{"check": "unit", "stage": "unit_testing", "last_status": None}]
     assert found["affected"]["deployments"] == []
+
+
+# -- progress in tasks.md and the approval state of each document ----------------------
+
+def _approve_documents(engine, pid, project):
+    """Release every document stage and approve each checkpoint the stub's documents pass."""
+    intake.start(engine, StubAdapter(), project, pid, actor="ana", requirements="A todo app")
+    for stage in ("specification", "ux", "architecture", "planning"):
+        engine.release_stage(pid, stage, "ana", exception_reason="test")
+    while (result := _work(engine, pid, project, StubAdapter())) is not None:
+        assert result.state == "awaiting_approval", result
+        engine.decide(pid, result.ref, Decision.APPROVE, "rita")
+    return project / "specs" / "002-todo"
+
+
+def test_ticking_task_boxes_is_progress_not_a_change_to_the_approved_plan(env):
+    engine, pid, project = env
+    feature = _approve_documents(engine, pid, project)
+    tasks = feature / "tasks.md"
+    tasks.write_text(tasks.read_text().replace("- [ ] T001", "- [x] T001").replace("- [ ] T002", "- [X] T002"))
+    assert intake.analyze_changes(engine, StubAdapter(), project, pid, actor="ana") == []
+    assert intake.approval_state(engine, project, pid, "002-todo")["tasks.md"] == {
+        "state": "approved", "checkpoint": "PLAN-002"}
+
+    tasks.write_text(tasks.read_text() + "- [ ] T003 Export in src/csv.py\n")      # a real change
+    (found,) = intake.analyze_changes(engine, StubAdapter(), project, pid, actor="ana")
+    assert found["approvals_invalidated"] == ["PLAN-002"] and list(found["changed"]) == ["tasks.md"]
+
+
+def test_a_fingerprint_recorded_before_ticks_were_ignored_still_matches(project):
+    base = _feature(project, **{"tasks.md": "- [x] T001 Create src/\n"})
+    import hashlib
+    raw = hashlib.sha256((base / "tasks.md").read_bytes()).hexdigest()
+    assert docs.changes_since(project, "001-portal", {"tasks.md": raw}) == {}
+    assert docs.changes_since(project, "001-portal", docs.baseline(project, "001-portal", ["tasks.md"])) == {}
+    (base / "tasks.md").write_text("- [x] T001 Create src/app/\n")
+    assert list(docs.changes_since(project, "001-portal", {"tasks.md": raw})) == ["tasks.md"]
+
+
+def test_approval_state_compares_with_what_was_approved_not_with_the_last_scan(env):
+    engine, pid, project = env
+    intake.start(engine, StubAdapter(), project, pid, actor="ana", requirements="A todo app")
+    assert intake.approval_state(engine, project, pid, "002-todo") == {}            # nothing reviewed yet
+    _work(engine, pid, project, StubAdapter())
+    assert intake.approval_state(engine, project, pid, "002-todo")["spec.md"]["state"] == "awaiting_approval"
+
+    # A reviewer asks for changes; the revised spec is approved: that is the approved version.
+    engine.decide(pid, "REQ-002", Decision.REQUEST_CHANGES, "rita", "Mention SSO.")
+    _work(engine, pid, project, StubAdapter())
+    spec = project / "specs" / "002-todo" / "spec.md"
+    spec.write_text(spec.read_text() + "edited during review\n")
+    assert intake.approval_state(engine, project, pid, "002-todo")["spec.md"] == {
+        "state": "changed_while_awaiting_approval", "checkpoint": "REQ-002"}
+    engine.decide(pid, "REQ-002", Decision.REQUEST_CHANGES, "rita", "Keep it short.")
+    _work(engine, pid, project, StubAdapter())
+    engine.decide(pid, "REQ-002", Decision.APPROVE, "rita")
+    assert intake.approval_state(engine, project, pid, "002-todo")["spec.md"]["state"] == "approved"
+
+    spec.write_text(spec.read_text() + "- **FR-002**: Export to CSV.\n")          # edited after approval
+    assert intake.approval_state(engine, project, pid, "002-todo")["spec.md"] == {
+        "state": "changed_since_approval", "checkpoint": "REQ-002"}

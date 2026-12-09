@@ -13,6 +13,7 @@ rest of the orchestrator sees checkpoint kinds, paths and validation results.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -83,14 +84,49 @@ def documents(project_root: Path, feature: str, kind: CheckpointKind) -> list[st
     return list(dict.fromkeys(found))
 
 
+# Agents tick a task's box in tasks.md as they finish it. That records progress,
+# not a change to the approved plan, so the box's state is left out of the
+# fingerprint: "- [x] T001 ..." and "- [ ] T001 ..." count as the same line.
+_PROGRESS_ONLY = frozenset({"tasks.md"})
+_TICKED = re.compile(rb"^([ \t]*[-*][ \t]+)\[[xX]\]", re.MULTILINE)
+
+
+def _fingerprints(path: Path, rel: str) -> tuple[str, str]:
+    """(content fingerprint, raw sha256). They differ only for progress-tracking documents."""
+    raw = features.hash_file(path)[0]                   # also enforces the size limit
+    if rel not in _PROGRESS_ONLY:
+        return raw, raw
+    return hashlib.sha256(_TICKED.sub(rb"\1[ ]", path.read_bytes())).hexdigest(), raw
+
+
 def baseline(project_root: Path, feature: str, paths: list[str]) -> dict[str, str]:
-    """{feature-relative path: sha256} for the given documents (missing ones are left out)."""
+    """{feature-relative path: content fingerprint} for the given documents (missing ones are left out)."""
     base = features.feature_dir(project_root, feature)
     out = {}
     for rel in paths:
         path = base / rel
         if path.is_file() and not path.is_symlink():
-            out[rel] = features.hash_file(path)[0]
+            out[rel] = _fingerprints(path, rel)[0]
+    return out
+
+
+def changes_since(project_root: Path, feature: str, before: dict[str, str],
+                  paths: list[str] | None = None) -> dict[str, dict[str, str | None]]:
+    """{path: {"approved": old, "now": new}} for documents whose content differs from ``before``.
+
+    ``paths`` adds documents to compare beyond those in ``before`` (a document that
+    appeared since counts as a change). A recorded raw sha256, as stored before
+    fingerprints ignored ticked boxes, still matches.
+    """
+    base = features.feature_dir(project_root, feature)
+    out: dict[str, dict[str, str | None]] = {}
+    for rel in sorted(set(before) | set(paths or ())):
+        path = base / rel
+        now = _fingerprints(path, rel) if path.is_file() and not path.is_symlink() else None
+        old = before.get(rel)
+        if (old is None and now is None) or (old is not None and now is not None and old in now):
+            continue
+        out[rel] = {"approved": old, "now": now[0] if now else None}
     return out
 
 

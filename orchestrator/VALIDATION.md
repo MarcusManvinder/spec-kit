@@ -71,6 +71,8 @@ how it is enforced:
 | Do not rebuild Spec Kit functionality | Spec Kit is used only through the `specify` CLI and its files. The branch changes no file outside `orchestrator/` |
 | Specification generation is not task execution | Planning creates checkpoints and tasks, but none complete until they are executed and validated |
 | Progress is not counted from artifacts | Progress comes from task states in the engine; checkboxes in `tasks.md` are a hint only |
+| Ticked boxes do not invalidate an approved plan | `tasks.md` is fingerprinted with every box unticked, so `sdlc impact` and the approval state ignore progress but catch any other edit |
+| Verification tasks need their own evidence | Tasks that run or verify something must leave a PASS/FAIL record written during the execution; a missing record, no PASS, or any FAIL rejects the task |
 | No static progress indicators | Every figure is computed per request; there is no stored percentage |
 | Nothing completes without validated output | A clean exit with no validators is refused (`test_clean_exit_without_validators_is_not_completion`); checkpoints need passing document checks |
 | No silently bypassed gates | Every bypass is an exception release, with a reason and an audit entry |
