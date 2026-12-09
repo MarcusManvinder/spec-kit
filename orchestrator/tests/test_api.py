@@ -207,3 +207,31 @@ def test_log_tail_refuses_symlinks_and_paths_outside_the_log_folders(tmp_path):
     assert read_log_tail(tmp_path, ".specify/orchestrator/secrets/prod.env") is None
     assert read_log_tail(tmp_path, ".specify/orchestrator/logs/../secrets/prod.env") is None
     assert read_log_tail(tmp_path, None) is None
+
+
+def test_deliverables_show_whether_they_are_the_approved_version(project):
+    from sdlc_orchestrator import intake
+    from sdlc_orchestrator.domain import Decision
+    from sdlc_orchestrator.speckit import SpecKitAdapter
+    store = Store.for_project(project)
+    try:
+        engine = Orchestrator(store)
+        pid = engine.ensure_project(project)
+        spec = project / "specs" / "001-portal" / "spec.md"
+        spec.write_text("# Spec\n\n## User Scenarios\n\nA user signs in.\n\n- **FR-001**: Users sign in.\n")
+        intake._open(engine, SpecKitAdapter(), project, pid, "001-portal", None, "ana")
+        claim = engine.claim(pid, "w", task_ref="REQ-001")
+        engine.finish(claim.execution_id, "w", exit_code=0,
+                      validations=intake.review_checkpoint(engine, project, intake.checkpoint_of(engine, claim.task_id)))
+        engine.decide(pid, "REQ-001", Decision.APPROVE, "rita")
+        api = Api(engine, project)
+        req = {d["path"]: d for d in api.stage("requirements")["deliverables"]}
+        assert (req["specs/001-portal/spec.md"]["approval"], req["specs/001-portal/spec.md"]["checkpoint"]) == (
+            "approved", "REQ-001")
+        assert req["specs/001-portal/checklists/nfr.md"]["approval"] == "not_reviewed"   # SPEC-001 covers it
+        assert {d["approval"] for d in api.stage("architecture")["deliverables"]} == {"not_reviewed"}
+        spec.write_text(spec.read_text() + "- **FR-002**: Export.\n")
+        assert {d["path"]: d["approval"] for d in api.stage("requirements")["deliverables"]}[
+            "specs/001-portal/spec.md"] == "changed_since_approval"
+    finally:
+        store.close()

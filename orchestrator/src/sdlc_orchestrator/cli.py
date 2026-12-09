@@ -63,11 +63,29 @@ def _cmd_import(args, adapter: SpecKitAdapter) -> Any:
 
 
 def _cmd_scan(args, adapter: SpecKitAdapter) -> Any:
+    from . import intake
+    from .speckit.features import feature_dir, require_project
     refs = adapter.scan_artifacts(args.project, args.feature)
-    with Store.for_project(args.project) as store:
+    root = require_project(args.project)
+    with Store.for_project(root) as store:
         changes = store.record_scan(args.feature, refs)
+        engine = Orchestrator(store)
+        try:
+            approvals = intake.approval_state(engine, root, engine.project_for_root(root), args.feature)
+        except OrchestratorError as exc:
+            if exc.code != "project_not_found":
+                raise
+            approvals = {}                  # before `sdlc init` nothing has been reviewed
+    base = feature_dir(root, args.feature).relative_to(root).as_posix() + "/"
+    artifacts = []
+    for r in refs:
+        a = approvals.get(r.path[len(base):]) if r.path.startswith(base) else None
+        artifacts.append({**asdict(r), "approval": a["state"] if a else "not_reviewed",
+                          "checkpoint": a["checkpoint"] if a else None})
     return {
-        "artifacts": [asdict(r) for r in refs],
+        "artifacts": artifacts,
+        "changed_since_approval": [a["path"] for a in artifacts
+                                   if a["approval"] in ("changed_since_approval", "changed_while_awaiting_approval")],
         "added": [r.path for r in changes.added],
         "changed": [r.path for r in changes.changed],
         "removed": changes.removed,

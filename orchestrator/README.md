@@ -69,6 +69,14 @@ and the event stream therefore cannot disagree.
 - **Completion rule.** A task completes only when its execution exits 0, at
   least one validator ran, and every validator passed. Exit codes alone, run
   status and ticked boxes never complete a task.
+- **Verification tasks.** A task whose title starts with Run, Verify,
+  Validate, Confirm, Check or Review, or that mentions quickstart or manual
+  scenarios, may change no code, so passing validators do not show it was
+  done. The agent is told to record each check in
+  `.specify/orchestrator/evidence/<execution>.md` as `PASS: …` or
+  `FAIL: …: why` lines; a command agent gets the path in
+  `SDLC_VERIFICATION_RECORD`. The task completes only if that file, written
+  during this execution, lists at least one PASS and no FAIL.
 - **Retries and escalation.** Retries use exponential backoff
   (`backoff * 2^(attempt-1)`). When the attempts run out, the task becomes
   `failed`, a `task.escalated` event is emitted, and its dependents become
@@ -474,6 +482,13 @@ versions that were approved. When an approved document has changed, it:
 
 Documents edited while their checkpoint is waiting for approval are reported
 too. `sdlc impact list` and the dashboard overview show the impact history.
+Ticking a task's box in `tasks.md` records progress, not a plan change, so it
+is ignored; any other edit to the task list counts.
+
+`sdlc scan-artifacts` and each stage's deliverables on the dashboard show every
+document's approval state against the version its checkpoint reviewed, not the
+last scan: `approved`, `awaiting_approval`, `in_review`,
+`changed_since_approval`, `changed_while_awaiting_approval` or `not_reviewed`.
 
 **Notifications.** `notifications.toml` sends outbox events to webhooks:
 
@@ -556,7 +571,7 @@ cd path/to/spec-kit-project
 sdlc start "what to build" --actor ana   # plan, checkpoints, tasks (Phase 7)
 sdlc install-bridge                  # adds the workflows and step via specify
 sdlc features
-sdlc scan-artifacts 001-my-feature   # records document versions
+sdlc scan-artifacts 001-my-feature   # records document versions and their approval state
 sdlc import-tasks 001-my-feature     # tasks, dependencies, parse issues
 sdlc run-task T012                   # one task, one agent session
 sdlc ingest                          # store what the bridge reported

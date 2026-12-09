@@ -90,3 +90,36 @@ def test_git_keeps_the_configuration_and_ignores_runtime_state(tmp_path):
                          capture_output=True, text=True, check=True).stdout
     tracked = sorted(line[3:].removeprefix(".specify/orchestrator/") for line in out.splitlines())
     assert tracked == sorted(shared)
+
+
+def test_scan_reports_each_documents_approval_state(project, capsys):
+    from sdlc_orchestrator import intake
+    from sdlc_orchestrator.domain import Decision
+    from sdlc_orchestrator.engine import Orchestrator
+    from sdlc_orchestrator.store import Store
+
+    code, scan = _run(capsys, "scan-artifacts", "001-portal", "--project", str(project))
+    assert code == 0 and {a["approval"] for a in scan["artifacts"]} == {"not_reviewed"}   # before `sdlc init`
+    assert scan["changed_since_approval"] == []
+
+    spec = project / "specs" / "001-portal" / "spec.md"
+    spec.write_text("# Spec\n\n## User Scenarios\n\nA user signs in.\n\n- **FR-001**: Users sign in.\n")
+    with Store.for_project(project) as store:
+        engine = Orchestrator(store)
+        pid = engine.ensure_project(project)
+        intake._open(engine, SpecKitAdapter(), project, pid, "001-portal", None, "ana")
+        claim = engine.claim(pid, "w", task_ref="REQ-001")
+        cp = intake.checkpoint_of(engine, claim.task_id)
+        engine.finish(claim.execution_id, "w", exit_code=0, validations=intake.review_checkpoint(engine, project, cp))
+        engine.decide(pid, "REQ-001", Decision.APPROVE, "rita")
+
+    _, scan = _run(capsys, "scan-artifacts", "001-portal", "--project", str(project))
+    by_path = {a["path"]: a for a in scan["artifacts"]}
+    assert by_path["specs/001-portal/spec.md"]["approval"] == "approved"
+    assert by_path["specs/001-portal/spec.md"]["checkpoint"] == "REQ-001"
+    assert by_path["specs/001-portal/plan.md"]["approval"] == "not_reviewed"
+
+    spec.write_text(spec.read_text() + "- **FR-002**: Export.\n")
+    _, scan = _run(capsys, "scan-artifacts", "001-portal", "--project", str(project))
+    assert scan["changed"] == ["specs/001-portal/spec.md"]
+    assert scan["changed_since_approval"] == ["specs/001-portal/spec.md"]

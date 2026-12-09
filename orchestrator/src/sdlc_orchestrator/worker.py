@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -46,9 +47,41 @@ class Validator(Protocol):
     def run(self, project_root: Path, claim: Claim) -> ValidationResult: ...
 
 
+# A task that runs or verifies something (a test suite, quickstart scenarios, a
+# performance check) can leave the code untouched, so passing validators do not
+# show it was done. Such tasks must also leave a record of each check.
+EVIDENCE_DIR = Path(".specify") / "orchestrator" / "evidence"
+_VERIFICATION_TASK = re.compile(r"^\s*(run|verify|validate|confirm|check|review)\b"
+                                r"|\bquickstart\b|\bmanual scenarios?\b", re.IGNORECASE)
+_RESULT_LINE = re.compile(r"^\s*(?:[-*]\s*)?(PASS|FAIL)\b", re.IGNORECASE | re.MULTILINE)
+_MAX_RECORD = 256 * 1024
+
+
+def needs_verification_record(title: str) -> bool:
+    return bool(_VERIFICATION_TASK.search(title))
+
+
+def verification_record(claim: Claim) -> str | None:
+    """Project-relative path where this execution must record its checks, if it is a verification task."""
+    if not needs_verification_record(claim.title):
+        return None
+    return (EVIDENCE_DIR / f"{claim.execution_id}.md").as_posix()
+
+
+def verification_prompt(record: str) -> str:
+    return (f"This task verifies work, so record what you checked in {record}: one line per check the task"
+            " asks for (each command, test run and manual scenario), written as 'PASS: <what you checked>'"
+            " or 'FAIL: <what you checked>: <what went wrong>'. The task is accepted only if that file lists"
+            " at least one PASS and no FAIL. Do not write PASS for anything you did not actually run.")
+
+
 def _task_env(claim: Claim) -> dict[str, str]:
-    return safe_environ({"SDLC_TASK_REF": claim.external_ref, "SDLC_TASK_ID": claim.task_id,
-                         "SDLC_EXECUTION_ID": claim.execution_id, "SDLC_INSTRUCTIONS": claim.instructions})
+    env = {"SDLC_TASK_REF": claim.external_ref, "SDLC_TASK_ID": claim.task_id,
+           "SDLC_EXECUTION_ID": claim.execution_id, "SDLC_INSTRUCTIONS": claim.instructions}
+    record = verification_record(claim)
+    if record:
+        env["SDLC_VERIFICATION_RECORD"] = record
+    return safe_environ(env)
 
 
 def _split(spec: str) -> tuple[str, ...]:
@@ -81,6 +114,29 @@ class CommandValidator:
             return ValidationResult(self.name, False, f"could not start: {exc}")
         output = (proc.stdout + proc.stderr)[-_TAIL:]
         return ValidationResult(self.name, proc.returncode == 0, f"exit {proc.returncode}\n{output}")
+
+
+@dataclass(frozen=True)
+class VerificationRecordValidator:
+    """Passes when this execution's verification record lists at least one PASS and no FAIL."""
+
+    path: str
+    name: str = "verification record"
+
+    def run(self, project_root: Path, claim: Claim) -> ValidationResult:
+        file = Path(project_root) / self.path
+        if not file.is_file() or file.is_symlink():
+            return ValidationResult(self.name, False, f"missing: the agent did not write {self.path}")
+        if file.stat().st_size > _MAX_RECORD:
+            return ValidationResult(self.name, False, f"{self.path} is larger than {_MAX_RECORD} bytes")
+        text = file.read_text(encoding="utf-8", errors="replace")
+        results = [m.group(1).upper() for m in _RESULT_LINE.finditer(text)]
+        passed, failed = results.count("PASS"), results.count("FAIL")
+        ok = passed > 0 and failed == 0
+        summary = f"{passed} passed, {failed} failed in {self.path}"
+        if not results:
+            summary = f"no PASS or FAIL lines in {self.path}"
+        return ValidationResult(self.name, ok, f"{summary}\n{text[:_TAIL]}")
 
 
 @dataclass(frozen=True)
@@ -147,6 +203,18 @@ def _speckit_evidence(engine: Orchestrator, root: Path, claim: Claim, run_id: st
     return (exit_code if isinstance(exit_code, int) else 0), evidence, None
 
 
+def _prepare_record(root: Path, record: str) -> bool:
+    """Make the record's folder and make sure no file is already there to be mistaken for this run's."""
+    path = root / record
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink() or path.exists():
+            path.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def _run_command_agent(root: Path, claim: Claim, command: str, timeout: float
                        ) -> tuple[int | None, dict[str, Any], str | None, str]:
     log_rel = (LOG_DIR / f"{claim.execution_id}.log").as_posix()
@@ -191,6 +259,7 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
 
         from .intake import checkpoint_of, review_checkpoint, revision_inputs, unchanged_by_revision
         cp = checkpoint_of(engine, claim.task_id)
+        record = verification_record(claim) if cp is None else None
         try:
             if cp is not None:
                 # A document checkpoint: no agent unless a reviewer asked for changes.
@@ -209,6 +278,9 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
                         error = f"revision run {outcome.status.value}" + (f": {outcome.error}" if outcome.error else "")
                     elif unchanged_by_revision(root, cp):
                         exit_code, error = 1, "the revision did not change the documents"
+            elif record is not None and not _prepare_record(root, record):
+                exit_code, evidence, error = 1, {"verification_record": record}, \
+                    f"could not prepare {record}"
             elif agent is not None and agent["kind"] == "command":
                 exit_code, evidence, error, log_rel = _run_command_agent(root, claim, agent["command"],
                                                                          adapter.cli.timeout)
@@ -216,8 +288,11 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
             else:
                 chosen = (agent or {}).get("integration") or integration
                 inputs = {"task_id": claim.external_ref, "integration": chosen}
-                if claim.instructions:
-                    inputs["instructions"] = f"Reviewer instructions for this attempt: {claim.instructions}"
+                notes = [f"Reviewer instructions for this attempt: {claim.instructions}"] if claim.instructions else []
+                if record:
+                    notes.append(verification_prompt(record))
+                if notes:
+                    inputs["instructions"] = " ".join(notes)
                 outcome = adapter.run_stage(root, "task", inputs)
                 run_id = outcome.run_id
                 if run_id:
@@ -238,8 +313,11 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
             validations = [*review_checkpoint(engine, root, cp), *(v.run(root, claim) for v in validators)] \
                 if exit_code == 0 else []
         else:
-            validators = [*skill_validators(engine, claim.skill), *extra_validators,
+            validators = [*([VerificationRecordValidator(record)] if record else []),
+                          *skill_validators(engine, claim.skill), *extra_validators,
                           *task_validators(engine, project_id, claim.stage, executor)]
+            if record:
+                evidence = {**evidence, "verification_record": record}
             validations = [v.run(root, claim) for v in validators] if exit_code == 0 else []
         if beat.lost.is_set():
             return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded",
