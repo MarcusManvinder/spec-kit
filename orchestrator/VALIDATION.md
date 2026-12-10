@@ -14,11 +14,12 @@ is backed by automated tests, which run in the suite on every change.
 
 | Method | What it covers | Result |
 |---|---|---|
-| Unit and component tests | engine, adapter, registry, quality, delivery, intake, notifications, operations, API, server | 385 pass |
+| Unit and component tests | engine, adapter, registry, quality, delivery, intake, notifications, operations, API, server, state folder, protected configuration, isolation, egress proxy | 454 pass |
 | Integration tests against the real `specify` CLI (1.4.9.dev0 from this checkout) | bridge install and upgrade, task runs, registry dispatch, `sdlc start` through checkpoints, revision and change impact | 5 pass |
 | Before/after regression evidence | every Phase 7 security fix and bug fix | the new tests fail on the old code and pass on the new |
 | Mutation checks | whether the tests actually guard each rule: one rule removed at a time | Phase 5: 9 of 9 caught. Phase 6: 13 of 13. Phase 7: 9 of 10; the survivor was redundant code, now removed |
 | Browser checks | dashboard rendering under its strict CSP, live updates, console errors | headless Chrome screenshots and CDP runs, no console errors |
+| Real Docker check of agent isolation (Docker 29.8.1, macOS, the reference image) | `sdlc isolation check` probes from inside the container; egress through the proxy; the same command agent run with the previous release and with isolation | all 8 probes pass. `api.anthropic.com` is reached; `https://example.com` and plain HTTP are refused and logged; no container or network is left behind. Before: the agent saw the state folder, the home folder and a host-only variable. After: none of them |
 | Benchmark | 2,000 and 10,000 tasks with dependencies | section 5 |
 | Independent security audit | the whole orchestrator: authorization, secrets, parsers, server, deployments | section 4: 10 findings, 9 fixed, 1 documented |
 
@@ -74,6 +75,7 @@ how it is enforced:
 | Ticked boxes do not invalidate an approved plan | `tasks.md` is fingerprinted with every box unticked, so `sdlc impact` and the approval state ignore progress but catch any other edit |
 | Verification tasks need their own evidence | Tasks that run or verify something must leave a PASS/FAIL record written during the execution; a missing record, no PASS, or any FAIL rejects the task |
 | Agents cannot change orchestrator state from the project folder | The database, token hashes and secrets live in an owner-only state folder outside the project, named from the project's path; old state in the project is never used (`test_what_an_agent_writes_in_the_project_folder_is_not_orchestrator_state`, `test_a_secrets_file_in_the_project_folder_is_never_read`) |
+| Agents run isolated | Agents, validators, quality checks and builds run in a Docker container that sees only the project (`.git` read-only), gets only named variables, and has no network or only an allow-list proxy. Nothing runs without isolation unless an admin records an audited exception (`test_nothing_runs_without_isolation_or_a_recorded_exception`, `test_agents_validators_and_checks_run_in_the_container`, `test_everything_else_is_refused_without_reaching_upstream`). Checked against real Docker: see section 1 |
 | Agents cannot change what judges their work | Configuration and validator scripts are pinned when approved; work is refused while they differ and an execution that changes them fails (`test_an_agent_that_weakens_its_own_validator_does_not_pass`, `test_an_agent_that_writes_orchestrator_configuration_is_stopped`) |
 | No static progress indicators | Every figure is computed per request; there is no stored percentage |
 | Nothing completes without validated output | A clean exit with no validators is refused (`test_clean_exit_without_validators_is_not_completion`); checkpoints need passing document checks |
@@ -222,10 +224,13 @@ Secret values live in `.specify/orchestrator/secrets/<env>.env` and
   chain, so someone with write access to the database could rebuild it.
   Anchoring the latest hash elsewhere is recommended for regulated use: copy
   `sdlc audit-verify` output to an append-only log.
-- **Agents run as the orchestrator's user.** They cannot see secrets through
-  the environment, but file permissions alone cannot stop them reading the
-  secrets folder. For production deployments, run `sdlc deploy execute` on a
-  host or account that the coding agents do not use.
+- **Deployments run on the host.** Agents run in a container that cannot see
+  the state folder or secrets. Deployment, provisioning and health commands
+  still run on this machine with the environment's secrets. For production,
+  run `sdlc deploy execute` on a host or account the coding agents do not use.
+- **Isolation is a container only.** A dedicated OS user is not offered yet.
+  Running without isolation needs an admin's recorded exception, which
+  `sdlc doctor` reports as an error.
 - **Bridge reports are written by the agent's own run.** Evidence in the
   inbox comes from steps in the same Spec Kit run. Validators and quality
   checks run afterwards, independently of it, and they decide completion.

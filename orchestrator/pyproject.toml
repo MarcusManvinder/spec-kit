@@ -27,4 +27,4 @@ packages = ["src/sdlc_orchestrator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: runs the real specify CLI"]
+markers = ["integration: runs the real specify CLI", "real_isolation: uses the real isolation policy instead of the test exception", "docker: needs a running Docker daemon and SDLC_TEST_IMAGE"]

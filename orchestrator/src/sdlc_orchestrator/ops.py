@@ -90,7 +90,9 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
         from .delivery import config as dconfig
         from .quality import config as qconfig
         problems, found = [], []
-        for label, path, loader in (("registry", registry.MANIFEST, registry.load),
+        from . import isolation
+        for label, path, loader in (("isolation", isolation.MANIFEST, isolation.load),
+                                    ("registry", registry.MANIFEST, registry.load),
                                     ("quality", qconfig.MANIFEST, qconfig.load),
                                     ("environments", dconfig.MANIFEST, dconfig.load),
                                     ("notifications", notify.MANIFEST, notify.load)):
@@ -126,6 +128,28 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
                        "review the changes, then sdlc config approve --actor YOU")
                 if bad else _check("protected configuration", "ok", f"{len(rows)} file(s) match their approved versions"))
     add(_guard("protected configuration", config_pins))
+
+    def agent_isolation():
+        from . import isolation
+        settings = isolation.load(root)
+        exception = isolation.exception_for(engine, project_id) if project_id else None
+        if settings is not None and settings.mode == "container":
+            docker = isolation.docker_executable()
+            image = settings.image or ""
+            pinned = "@sha256:" in image or image.startswith("sha256:")
+            detail = f"container {image} via {docker}; network {settings.network}" + (
+                f" ({', '.join(settings.allow_hosts) or 'no hosts'})" if settings.network == "allowlist" else "")
+            if not pinned:
+                return _check("agent isolation", "warn", detail + "; the image is named by tag, which can change",
+                              "name the image by digest (image@sha256:...) and run sdlc isolation check")
+            return _check("agent isolation", "ok", detail)
+        if exception is not None:
+            return _check("agent isolation", "error",
+                          f"agents run on this machine without isolation (exception by {exception['accepted_by']}:"
+                          f" {exception['reason']})", "configure isolation.toml, then sdlc isolation revoke-exception")
+        return _check("agent isolation", "error", "not configured: agents will not run",
+                      f"create {isolation.MANIFEST}, approve it, then sdlc isolation check")
+    add(_guard("agent isolation", agent_isolation))
 
     def secrets():
         from .statedir import secrets_dir

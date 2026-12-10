@@ -1,0 +1,12 @@
+# Only what the Spec Kit wheel needs; never .git, .venv, or orchestrator state.
+*
+!pyproject.toml
+!README.md
+!src/
+!templates/
+!scripts/
+!extensions/
+!workflows/
+!presets/
+!bundles/
+**/__pycache__

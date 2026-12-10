@@ -35,7 +35,8 @@ from .domain import OrchestratorError, ValidationResult
 from .engine import Orchestrator
 
 MANIFESTS = tuple(str(PurePosixPath(".specify", "orchestrator", name)) for name in
-                  ("registry.toml", "quality.toml", "environments.toml", "notifications.toml"))
+                  ("registry.toml", "quality.toml", "environments.toml", "notifications.toml",
+                   "isolation.toml"))
 _MAX_FILES_PER_FOLDER = 2000
 
 

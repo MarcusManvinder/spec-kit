@@ -86,12 +86,20 @@ class StepResult:
 
 
 def run_step(step: str, argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float,
-             log_path: Path, secret_values: Sequence[str] = ()) -> StepResult:
-    """Run one command without a shell, appending its redacted output to the log."""
+             log_path: Path, secret_values: Sequence[str] = (), isolated: bool = False) -> StepResult:
+    """Run one command without a shell, appending its redacted output to the log.
+
+    ``isolated`` steps run project code (a build), so they run in the isolation
+    session's sandbox and ``env`` holds only the variables to add.
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     try:
-        proc = subprocess.run(list(argv), cwd=str(cwd), env=dict(env), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        if isolated:
+            from .. import isolation
+            proc = isolation.run(argv, cwd=Path(cwd), extra_env=env, **options)
+        else:
+            proc = subprocess.run(list(argv), cwd=str(cwd), env=dict(env), **options)
         output, code = proc.stdout.decode("utf-8", errors="replace"), proc.returncode
         problem = None if code == 0 else f"{step} exited {code}"
     except subprocess.TimeoutExpired as exc:

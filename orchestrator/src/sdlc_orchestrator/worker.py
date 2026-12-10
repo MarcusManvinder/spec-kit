@@ -18,6 +18,7 @@ agent cannot vouch for its own work. ``human`` agents are never dispatched.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from . import isolation
 from .domain import OrchestratorError, TaskState, ValidationResult
 from .envsafe import safe_environ
 from .engine import Claim, Orchestrator
@@ -76,13 +78,18 @@ def verification_prompt(record: str) -> str:
             " at least one PASS and no FAIL. Do not write PASS for anything you did not actually run.")
 
 
-def _task_env(claim: Claim) -> dict[str, str]:
+def _task_vars(claim: Claim) -> dict[str, str]:
+    """The variables a task's agent and validators receive (in a container, the only ones)."""
     env = {"SDLC_TASK_REF": claim.external_ref, "SDLC_TASK_ID": claim.task_id,
            "SDLC_EXECUTION_ID": claim.execution_id, "SDLC_INSTRUCTIONS": claim.instructions}
     record = verification_record(claim)
     if record:
         env["SDLC_VERIFICATION_RECORD"] = record
-    return safe_environ(env)
+    return env
+
+
+def _task_env(claim: Claim) -> dict[str, str]:
+    return safe_environ(_task_vars(claim))
 
 
 def _split(spec: str) -> tuple[str, ...]:
@@ -106,9 +113,9 @@ class CommandValidator:
 
     def run(self, project_root: Path, claim: Claim) -> ValidationResult:
         try:
-            proc = subprocess.run(list(self.argv), cwd=str(project_root), capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=self.timeout,
-                                  stdin=subprocess.DEVNULL, env=_task_env(claim))
+            proc = isolation.run(self.argv, cwd=project_root, extra_env=_task_vars(claim), capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
+                                 stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             return ValidationResult(self.name, False, f"timed out after {self.timeout:.0f}s")
         except OSError as exc:
@@ -224,8 +231,8 @@ def _run_command_agent(root: Path, claim: Claim, command: str, timeout: float
     argv = _split(command)
     try:
         with open(log_path, "w", encoding="utf-8") as log:
-            proc = subprocess.run(list(argv), cwd=str(root), stdout=log, stderr=subprocess.STDOUT,
-                                  stdin=subprocess.DEVNULL, timeout=timeout, env=_task_env(claim))
+            proc = isolation.run(argv, cwd=root, extra_env=_task_vars(claim), stdout=log,
+                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, {"command": command}, f"command timed out after {timeout:.0f}s", log_rel
     except OSError as exc:
@@ -329,6 +336,7 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
             validations = [*validations, tampered]
             exit_code = exit_code if exit_code not in (0, None) else 1
             error = tampered.details
+        evidence = {**evidence, "isolation": isolation.current().describe()}
     return _finish(engine, claim, executor, run_id, exit_code=exit_code, validations=validations,
                    error=error, evidence=evidence)
 
@@ -364,6 +372,7 @@ class SpecKitWorker:
         self.lease_seconds, self.heartbeat_interval = lease_seconds, heartbeat_interval
 
     def run_once(self) -> WorkResult | None:
+        isolation.current()                  # never claim work that would run outside isolation
         self.engine.expire_leases()
         verify(self.engine, self.root, _commands(self.validators))
         claim = self.engine.claim(self.project_id, self.executor, lease_seconds=self.lease_seconds)
@@ -403,6 +412,7 @@ class Dispatcher:
 
     def run(self, max_tasks: int = 1) -> list[WorkResult]:
         from .assignment import choose
+        isolation.current()                  # never claim work that would run outside isolation
         results: list[WorkResult] = []
         running: dict[Future, Claim] = {}
         started, stopped = 0, None
@@ -421,7 +431,9 @@ class Dispatcher:
                                          task_ref=task["id"], skill_version=version)
                     if claim is None:
                         break
-                    running[pool.submit(self._job, claim, agent)] = claim
+                    # Each job runs in the caller's isolation session (context variables do
+                    # not cross into pool threads on their own).
+                    running[pool.submit(contextvars.copy_context().run, self._job, claim, agent)] = claim
                     started += 1
                 if not running:
                     break

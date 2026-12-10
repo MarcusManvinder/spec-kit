@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..domain import OrchestratorError
-from ..envsafe import safe_environ
 from ..engine import Orchestrator, _canonical, _new_id, _ts
 from ..quality import service as quality
 from ..quality.reports import fingerprint_of
@@ -140,8 +139,8 @@ def build(engine: Orchestrator, project_root: Path, project_id: str, spec: Build
     commit, dirty = _git(root)
     before = fingerprint_of(root, spec.artifact)
     started = _ts(engine.clock())
-    step = run_step("build", spec.command, cwd=root, timeout=spec.timeout, log_path=log,
-                    env=safe_environ({"SDLC_VERSION": version, "SDLC_BUILD_ID": build_id}))
+    step = run_step("build", spec.command, cwd=root, timeout=spec.timeout, log_path=log, isolated=True,
+                    env={"SDLC_VERSION": version, "SDLC_BUILD_ID": build_id})
     problem, artifact_sha = step.problem, None
     if problem is None and spec.artifact:
         after = fingerprint_of(root, spec.artifact)
