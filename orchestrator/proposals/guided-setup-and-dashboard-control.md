@@ -126,11 +126,13 @@ accepted.
 
 ### M0.3 Agent isolation
 
-- **Container (recommended where available).** The working tree is mounted
-  read-write. The state folder is not mounted. The home directory is not
-  mounted. The only credential passed in is the agent's API key.
-- **Dedicated OS user (alternative).** The user owns only the working tree and
-  cannot read the orchestrator's state folder.
+- **Container (Docker, decided for this release).** The working tree is
+  mounted read-write. The state folder is not mounted. The home directory is
+  not mounted. The only credential passed in is the agent's API key.
+- **Dedicated OS user (deferred).** The user owns only the working tree and
+  cannot read the orchestrator's state folder. Not built in this release.
+  Isolation is a named mode (`isolation = "container"`), so this can be added
+  later as `isolation = "user"` without changing the rest.
 - **Network.** Egress is limited to the model API and, when the profile needs
   it, a package index. This is documented per platform; enforcement depends on
   the container or OS firewall.
@@ -459,15 +461,15 @@ Decided:
 - **Deployment approvals** stay in the deployment flow.
 - **The web server never executes work** (C2 rejected).
 - **No automatic stage advance** (C4 rejected).
+- **Isolation uses Docker containers** (decided 2026-12-10). A dedicated OS
+  user is recorded as a possible later option, not built now. Without Docker,
+  agents do not run unless the `--accept-unisolated` exception is recorded.
 
 Open:
 
-1. **Default isolation.** A container runtime gives the strongest default but
-   is a new dependency. Should a dedicated OS user be an equal default, or
-   only the fallback?
-2. **Network limits.** Should egress limits be enforced by the orchestrator
+1. **Network limits.** Should egress limits be enforced by the orchestrator
    (container network settings) or only documented and checked by `doctor`?
-3. **Validators per task.** Should test-first tasks be handled in this release
+2. **Validators per task.** Should test-first tasks be handled in this release
    through profile-defined checks per task kind, or separately?
-4. **Signed audit exports.** Should audit exports be signed for evidence kept
+3. **Signed audit exports.** Should audit exports be signed for evidence kept
    outside the machine?
