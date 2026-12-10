@@ -73,6 +73,8 @@ how it is enforced:
 | Progress is not counted from artifacts | Progress comes from task states in the engine; checkboxes in `tasks.md` are a hint only |
 | Ticked boxes do not invalidate an approved plan | `tasks.md` is fingerprinted with every box unticked, so `sdlc impact` and the approval state ignore progress but catch any other edit |
 | Verification tasks need their own evidence | Tasks that run or verify something must leave a PASS/FAIL record written during the execution; a missing record, no PASS, or any FAIL rejects the task |
+| Agents cannot change orchestrator state from the project folder | The database, token hashes and secrets live in an owner-only state folder outside the project, named from the project's path; old state in the project is never used (`test_what_an_agent_writes_in_the_project_folder_is_not_orchestrator_state`, `test_a_secrets_file_in_the_project_folder_is_never_read`) |
+| Agents cannot change what judges their work | Configuration and validator scripts are pinned when approved; work is refused while they differ and an execution that changes them fails (`test_an_agent_that_weakens_its_own_validator_does_not_pass`, `test_an_agent_that_writes_orchestrator_configuration_is_stopped`) |
 | No static progress indicators | Every figure is computed per request; there is no stored percentage |
 | Nothing completes without validated output | A clean exit with no validators is refused (`test_clean_exit_without_validators_is_not_completion`); checkpoints need passing document checks |
 | No silently bypassed gates | Every bypass is an exception release, with a reason and an audit entry |

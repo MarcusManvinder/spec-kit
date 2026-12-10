@@ -5,6 +5,15 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def state_home(tmp_path_factory, monkeypatch) -> Path:
+    """Each test's orchestrator state goes to its own folder outside the project, never the real home."""
+    home = tmp_path_factory.mktemp("state-home")
+    home.chmod(0o700)
+    monkeypatch.setenv("SDLC_STATE_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     """A minimal Spec Kit project layout: .specify/ plus one feature."""

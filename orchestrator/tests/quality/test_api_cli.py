@@ -93,6 +93,9 @@ def test_cli_quality_flow(qp, capsys):
     manifest.write_text(f"[checks.unit]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in UNIT.items()),
                         encoding="utf-8")
     assert _cli(capsys, "quality", "sync", "--actor", "ana", *p)[1]["added"] == ["unit"]
+    code, out = _cli(capsys, "quality", "run", "--actor", "ci", *p)
+    assert code == 2 and out["error"]["code"] == "config_not_approved"      # quality.toml not reviewed yet
+    assert _cli(capsys, "config", "approve", "--actor", "rita", *p)[0] == 0
     qp.plan(cases=[["app", "test_login", "failed"]], exit=1)
     code, out = _cli(capsys, "quality", "run", "--actor", "ci", *p)
     assert code == 3 and out["all_passed"] is False and out["runs"][0]["failed"] == 1
@@ -115,5 +118,6 @@ def test_cli_reports_bad_manifest_and_unknown_check(qp, capsys):
     code, out = _cli(capsys, "quality", "sync", *p)
     assert code == 2 and out["error"]["code"] == "invalid_quality_config"
     assert any("kind must be one of" in x for x in out["error"]["details"]["problems"])
+    _cli(capsys, "config", "approve", "--actor", "rita", *p)
     code, out = _cli(capsys, "quality", "run", "nope", *p)
     assert code == 2 and out["error"]["code"] == "check_not_found"

@@ -33,6 +33,7 @@ from .domain import OrchestratorError, TaskState, ValidationResult
 from .envsafe import safe_environ
 from .engine import Claim, Orchestrator
 from .ports import AdapterError, RunStatus
+from .protect import check_after_execution, verify
 from .speckit import SpecKitAdapter
 from .speckit.bridge import read_inbox
 from .store import Store
@@ -322,8 +323,18 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
         if beat.lost.is_set():
             return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded",
                               "lease lost during execution; result discarded")
+        tampered = check_after_execution(engine, root, project_id, execution_id=claim.execution_id,
+                                         ref=claim.external_ref, extra_commands=_commands(extra_validators))
+        if tampered is not None:            # the run's own judges changed: nothing it produced counts
+            validations = [*validations, tampered]
+            exit_code = exit_code if exit_code not in (0, None) else 1
+            error = tampered.details
     return _finish(engine, claim, executor, run_id, exit_code=exit_code, validations=validations,
                    error=error, evidence=evidence)
+
+
+def _commands(validators: Sequence[Validator]) -> list[Sequence[str]]:
+    return [v.argv for v in validators if isinstance(getattr(v, "argv", None), tuple)]
 
 
 def _finish(engine: Orchestrator, claim: Claim, executor: str, run_id: str | None, **kwargs: Any) -> WorkResult:
@@ -354,6 +365,7 @@ class SpecKitWorker:
 
     def run_once(self) -> WorkResult | None:
         self.engine.expire_leases()
+        verify(self.engine, self.root, _commands(self.validators))
         claim = self.engine.claim(self.project_id, self.executor, lease_seconds=self.lease_seconds)
         if claim is None:
             return None
@@ -380,6 +392,7 @@ class Dispatcher:
         self.adapter_factory, self.extra = adapter_factory, list(extra_validators)
         self.parallel, self.lease_seconds, self.interval = parallel, lease_seconds, heartbeat_interval
         self.clock = clock
+        self.stopped: OrchestratorError | None = None     # why the last run stopped claiming early
 
     def _job(self, claim: Claim, agent: dict[str, Any]) -> WorkResult:
         with Store(self.db_path) as store:
@@ -392,12 +405,14 @@ class Dispatcher:
         from .assignment import choose
         results: list[WorkResult] = []
         running: dict[Future, Claim] = {}
-        started = 0
+        started, stopped = 0, None
         with Store(self.db_path) as store, ThreadPoolExecutor(max_workers=self.parallel) as pool:
             engine = Orchestrator(store, clock=self.clock)
             while True:
                 engine.expire_leases()
                 while started < max_tasks and len(running) < self.parallel:
+                    if stopped := self._config_problem(engine):
+                        break
                     picked = choose(engine, self.project_id)
                     if picked is None:
                         break
@@ -414,4 +429,14 @@ class Dispatcher:
                 for future in done:
                     running.pop(future)
                     results.append(future.result())
+        if stopped is not None and not results:
+            raise stopped
+        self.stopped = stopped
         return results
+
+    def _config_problem(self, engine: Orchestrator) -> OrchestratorError | None:
+        try:
+            verify(engine, self.root, _commands(self.extra))
+        except OrchestratorError as exc:
+            return exc
+        return None

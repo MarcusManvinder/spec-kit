@@ -13,6 +13,8 @@ import pytest
 
 from sdlc_orchestrator import notify
 from sdlc_orchestrator.engine import Orchestrator
+from sdlc_orchestrator.protect import approve
+from sdlc_orchestrator.statedir import secrets_dir
 from sdlc_orchestrator.store import Store
 
 
@@ -69,9 +71,12 @@ def env(project):
 def _config(project, text, secrets=None):
     folder = project / ".specify" / "orchestrator"
     (folder / "notifications.toml").write_text(text)
+    with Store.for_project(project) as store:              # a person reviews and approves the new webhook
+        engine = Orchestrator(store)
+        approve(engine, project, engine.project_for_root(project), "ana")
     if secrets is not None:
-        (folder / "secrets").mkdir(exist_ok=True)
-        path = folder / "secrets" / "notifications.env"
+        secrets_dir(project).mkdir(exist_ok=True)
+        path = secrets_dir(project) / "notifications.env"
         path.write_text(secrets)
         path.chmod(0o600)
 

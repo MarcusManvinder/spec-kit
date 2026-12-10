@@ -9,6 +9,7 @@ import pytest
 from sdlc_orchestrator.engine import Orchestrator
 from sdlc_orchestrator.ports import AdapterError, RunOutcome, RunStatus
 from sdlc_orchestrator.speckit.bridge import INBOX
+from sdlc_orchestrator.protect import approve
 from sdlc_orchestrator.store import Store
 from sdlc_orchestrator.worker import CommandValidator, SpecKitWorker
 
@@ -53,6 +54,7 @@ def setup(project):
     store = Store.for_project(project)
     engine = Orchestrator(store)
     pid = engine.ensure_project(project)
+    approve(engine, project, pid, "ana")
     engine.release_stage(pid, "implementation", "ana", exception_reason="test")
     engine.add_task(pid, "T001", "a", stage="implementation", backoff_seconds=0)
 

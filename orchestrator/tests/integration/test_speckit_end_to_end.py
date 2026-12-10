@@ -88,6 +88,9 @@ def test_engine_drives_a_real_task_and_refuses_to_trust_the_run(speckit_project,
     assert code == 0
 
     validator = f'{sys.executable} -c "pass"'
+    code, refused = _sdlc(capsys, "work", "--validate", validator, "--project", proj)
+    assert code == 2 and refused["error"]["code"] == "config_not_approved"   # nothing approved yet
+    assert _sdlc(capsys, "config", "approve", "--actor", "rita", "--project", proj)[0] == 0
     code, worked = _sdlc(capsys, "work", "--validate", validator, "--project", proj)
     assert code == 0
     (ran,) = worked["ran"]
@@ -113,7 +116,8 @@ def test_registry_discovers_speckit_integration_and_dispatches_through_it(specki
     feature.mkdir(parents=True)
     (feature / "tasks.md").write_text("## Phase 1: Setup\n- [ ] T001 Create src/app.py\n", encoding="utf-8")
     for argv in (["install-bridge"], ["init"], ["load-tasks", "001-demo"],
-                 ["release", "implementation", "--actor", "ana", "--exception", "pilot"]):
+                 ["release", "implementation", "--actor", "ana", "--exception", "pilot"],
+                 ["config", "approve", "--actor", "rita"]):
         assert _sdlc(capsys, *argv, "--project", proj)[0] == 0
 
     # Discovery: Spec Kit says `claude` is installed, so it becomes an agent.
@@ -133,6 +137,9 @@ def test_registry_discovers_speckit_integration_and_dispatches_through_it(specki
     assert _sdlc(capsys, "registry-sync", "--actor", "ana", "--project", proj)[1]["unhealthy"] == ["claude"]
     code, tasks = _sdlc(capsys, "tasks", "--project", proj)
     assert tasks[0]["state"] == "blocked" and tasks[0]["reason"].startswith("no eligible agent")
+    code, refused = _sdlc(capsys, "work", "--project", proj)
+    assert refused["error"]["code"] == "config_not_approved"                 # registry.toml changed
+    assert _sdlc(capsys, "config", "approve", "--actor", "rita", "--project", proj)[0] == 0
     code, worked = _sdlc(capsys, "work", "--project", proj)
     assert worked["ran"] == []
 

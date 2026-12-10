@@ -11,6 +11,7 @@ import time
 import pytest
 
 from sdlc_orchestrator.domain import Decision, ValidationResult
+from sdlc_orchestrator.statedir import tokens_path
 from sdlc_orchestrator.engine import Orchestrator
 from sdlc_orchestrator.server import (
     CSP, OrchestratorServer, add_token, list_tokens, required_role, revoke_tokens,
@@ -72,9 +73,9 @@ def call(server, method, path, *, token=None, body=None, headers=None, raw=None)
 
 def test_tokens_are_stored_only_as_hashes_and_can_be_revoked(seeded):
     token = add_token(seeded, "rita", "approver")
-    stored = (seeded / ".specify" / "orchestrator" / "api-tokens.json").read_text()
+    stored = tokens_path(seeded).read_text()
     assert token.startswith("sdlc_") and token not in stored
-    assert "\n*\n" in (seeded / ".specify" / "orchestrator" / ".gitignore").read_text()
+    assert not (seeded / ".specify" / "orchestrator" / "api-tokens.json").exists()
     assert {"actor": "rita", "role": "approver"} in list_tokens(seeded)
     assert revoke_tokens(seeded, "rita") == 1 and list_tokens(seeded) == []
     with pytest.raises(ValueError):
@@ -143,7 +144,7 @@ def test_malformed_segments_are_refused(server, tokens, path):
 
 
 def test_a_token_with_an_unknown_role_gets_no_access(server, seeded, tokens):
-    path = seeded / ".specify" / "orchestrator" / "api-tokens.json"
+    path = tokens_path(seeded)
     data = json.loads(path.read_text())
     for t in data if isinstance(data, list) else data["tokens"]:
         if t["actor"] == "viewer-person":

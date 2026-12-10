@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 from .engine import Orchestrator, _ts
 
 MANIFEST = Path(".specify") / "orchestrator" / "notifications.toml"
-SECRETS = Path(".specify") / "orchestrator" / "secrets" / "notifications.env"
+SECRETS_FILE = "notifications.env"     # in the state folder's secrets/, outside the project
 BATCH = 100
 TIMEOUT = 10.0
 
@@ -127,7 +127,8 @@ def load(project_root: Path) -> dict[str, Webhook]:
 
 def _secrets(project_root: Path) -> dict[str, str]:
     from .delivery.secrets import _read_file
-    path = Path(project_root) / SECRETS
+    from .statedir import secrets_dir
+    path = secrets_dir(project_root) / SECRETS_FILE
     return _read_file(path) if path.is_file() else {}
 
 
@@ -157,6 +158,8 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[bool, str | No
 def deliver(engine: Orchestrator, project_root: Path, project_id: str, *,
             send: Callable[[str, bytes, dict[str, str]], tuple[bool, str | None]] = post) -> dict[str, Any]:
     """One pass over every webhook. Returns what was sent and what is waiting."""
+    from .protect import verify
+    verify(engine, project_root, only=[MANIFEST.as_posix()])   # an agent must not redirect events
     hooks = load(project_root)
     secrets = _secrets(project_root) if any(h.url_secret or h.signing_secret for h in hooks.values()) else {}
     now = engine.clock()
@@ -179,7 +182,7 @@ def deliver(engine: Orchestrator, project_root: Path, project_id: str, *,
         missing = [n for n, v in ((hook.url_secret, url), (hook.signing_secret, key)) if n and not v]
         if missing:
             report[name] = {"sent": 0, "status": "misconfigured",
-                            "last_error": f"secret(s) not in {SECRETS.as_posix()}: {', '.join(missing)}"}
+                            "last_error": f"secret(s) not in secrets/{SECRETS_FILE} in the state folder: {', '.join(missing)}"}
             continue
         last, sent, error = cursor["last_seq"], 0, None
         for event in engine.events(project_id, after=last, limit=BATCH):

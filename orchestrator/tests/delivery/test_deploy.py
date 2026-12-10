@@ -5,7 +5,7 @@ import os
 import pytest
 
 from sdlc_orchestrator.delivery import service as d
-from sdlc_orchestrator.delivery.secrets import SECRETS_DIR
+from sdlc_orchestrator.statedir import secrets_dir
 from sdlc_orchestrator.domain import OrchestratorError
 
 from dtools import cmd, env_block
@@ -18,7 +18,7 @@ def _code(fn):
 
 
 def _secret(dp, env, text, mode=0o600):
-    folder = dp.root / SECRETS_DIR
+    folder = secrets_dir(dp.root)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{env}.env"
     path.write_text(text, encoding="utf-8")

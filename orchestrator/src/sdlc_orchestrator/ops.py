@@ -106,8 +106,30 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
         return _check("configuration", "ok", f"valid: {', '.join(found)}" if found else "no configuration files")
     add(_guard("configuration", configs))
 
+    def state_folder():
+        from .statedir import legacy_paths, state_dir
+        folder = state_dir(root)
+        stray = [p.relative_to(root).as_posix() for p in legacy_paths(root)]
+        if stray:
+            return _check("state folder", "error", f"state in the project folder, where agents can change it: "
+                          f"{', '.join(stray)}", "sdlc migrate-state (or remove them after checking)")
+        if os.name != "nt" and folder.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            return _check("state folder", "error", f"{folder} can be used by other users", f"chmod 700 {folder}")
+        return _check("state folder", "ok", f"{folder} (outside the project, owner only)")
+    add(_guard("state folder", state_folder))
+
+    def config_pins():
+        from .protect import status
+        rows = status(engine, root)
+        bad = [f"{r['path']} ({r['state']})" for r in rows if r["state"] != "approved"]
+        return (_check("protected configuration", "error", "not approved: " + ", ".join(bad),
+                       "review the changes, then sdlc config approve --actor YOU")
+                if bad else _check("protected configuration", "ok", f"{len(rows)} file(s) match their approved versions"))
+    add(_guard("protected configuration", config_pins))
+
     def secrets():
-        folder = root / ORCH / "secrets"
+        from .statedir import secrets_dir
+        folder = secrets_dir(root)
         loose = [p.name for p in sorted(folder.glob("*")) if p.is_file()
                  and os.name != "nt" and p.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO)] if folder.is_dir() else []
         return (_check("secrets", "error", f"readable by others: {', '.join(loose)}", "chmod 600 those files")
@@ -119,7 +141,7 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
         if not path.is_file():
             return _check("git ignore", "warn", "missing", "run any sdlc command to recreate it")
         if path.read_text(encoding="utf-8") != GITIGNORE:
-            return _check("git ignore", "warn", "customised; make sure state.db, secrets/ and api-tokens.json"
+            return _check("git ignore", "warn", "customised; make sure logs/, inbox/ and evidence/"
                           " stay ignored and *.toml configuration is committed")
         return _check("git ignore", "ok", "runtime state ignored, configuration tracked")
     add(_guard("git ignore", gitignore))
@@ -160,8 +182,9 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
     add(_guard("notifications", webhooks))
 
     def tokens():
-        from .server import TOKENS, _load_tokens
-        path = root / TOKENS
+        from .server import _load_tokens
+        from .statedir import tokens_path
+        path = tokens_path(root)
         if not path.is_file() or not _load_tokens(root):
             return _check("api tokens", "warn", "none: `sdlc serve` will refuse every request",
                           "sdlc token add --actor NAME --role ROLE")

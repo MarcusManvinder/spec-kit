@@ -5,6 +5,7 @@ import json
 from sdlc_orchestrator import cli
 from sdlc_orchestrator.ports import SpecProvider
 from sdlc_orchestrator.speckit import SpecKitAdapter
+from sdlc_orchestrator.statedir import tokens_path
 
 
 def _run(capsys, *argv):
@@ -50,7 +51,8 @@ def test_token_add_list_revoke(project, capsys):
     p = ("--project", str(project))
     code, added = _run(capsys, "token", "add", "--actor", "rita", "--role", "approver", *p)
     assert code == 0 and added["token"].startswith("sdlc_") and added["role"] == "approver"
-    assert (project / ".specify" / "orchestrator" / ".gitignore").exists()   # even before `sdlc init`
+    assert tokens_path(project).is_file() and tokens_path(project).stat().st_mode & 0o077 == 0
+    assert not (project / ".specify" / "orchestrator" / "api-tokens.json").exists()   # out of the agent's reach
     code, listed = _run(capsys, "token", "list", *p)
     assert listed == {"tokens": [{"actor": "rita", "role": "approver"}]}       # never the token itself
     assert added["token"] not in json.dumps(listed)

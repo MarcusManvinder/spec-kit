@@ -104,6 +104,7 @@ health_interval = 0
 install = "pip install sdlc"
 ''', encoding="utf-8")
     assert _cli(capsys, "env", "sync", "--actor", "ana", *p)[1]["added"] == ["dev"]
+    assert _cli(capsys, "config", "approve", "--actor", "rita", *p)[0] == 0
     _cli(capsys, "release", "implementation", "--actor", "ana", "--exception", "setup", *p)
     dp.behave(build=1)
     code, out = _cli(capsys, "build", "--version", "1.0.0", "--actor", "ci", *p)
