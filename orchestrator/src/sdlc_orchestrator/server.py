@@ -22,7 +22,8 @@ the ``sdlc`` CLI, never by this server, so it never runs environment commands
 or holds their secrets.
 
 Authentication is a bearer token per person. Tokens are stored as SHA-256
-hashes in ``.specify/orchestrator/api-tokens.json`` with a role:
+hashes in ``api-tokens.json`` in the project's state folder, outside the
+project where agents work (see ``statedir``), with a role:
 viewer < operator < approver < admin. The token's actor is recorded as the
 author of every change, so approvals are attributable. ``--no-auth`` is only
 accepted on a loopback address.
@@ -47,9 +48,9 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .api import Api, ApiError
 from .engine import Orchestrator
-from .store import Store, ensure_runtime_dir
+from .statedir import TOKENS_NAME, ensure_state_dir, tokens_path
+from .store import Store
 
-TOKENS = Path(".specify") / "orchestrator" / "api-tokens.json"
 ROLES = ("viewer", "operator", "approver", "admin")
 MAX_BODY = 64 * 1024
 REQUEST_TIMEOUT = 30.0      # seconds a client may stay silent mid-request before it is dropped
@@ -70,7 +71,7 @@ def _hash(token: str) -> str:
 
 
 def _load_tokens(root: Path) -> list[dict[str, str]]:
-    path = Path(root) / TOKENS
+    path = tokens_path(root)
     if not path.is_file():
         return []
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -78,8 +79,7 @@ def _load_tokens(root: Path) -> list[dict[str, str]]:
 
 
 def _save_tokens(root: Path, tokens: list[dict[str, str]]) -> None:
-    path = Path(root) / TOKENS
-    ensure_runtime_dir(path.parent)
+    path = ensure_state_dir(root) / TOKENS_NAME
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"tokens": tokens}, indent=2), encoding="utf-8")
     try:

@@ -14,6 +14,7 @@ from sdlc_orchestrator.engine import Orchestrator
 from sdlc_orchestrator.ports import RunOutcome, RunStatus
 from sdlc_orchestrator.speckit import SpecKitAdapter
 from sdlc_orchestrator.speckit import checkpoints as docs
+from sdlc_orchestrator.protect import approve
 from sdlc_orchestrator.store import Store
 from sdlc_orchestrator.worker import SpecKitWorker
 
@@ -53,6 +54,7 @@ def env(project, monkeypatch):
     store = Store.for_project(project)
     engine = Orchestrator(store)
     pid = engine.ensure_project(project)
+    approve(engine, project, pid, "ana")
     yield engine, pid, project
     store.close()
 

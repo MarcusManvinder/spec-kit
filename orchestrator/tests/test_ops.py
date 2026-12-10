@@ -8,6 +8,7 @@ import sqlite3
 import pytest
 
 from sdlc_orchestrator import cli, ops
+from sdlc_orchestrator.statedir import secrets_dir
 from sdlc_orchestrator.engine import Orchestrator
 from sdlc_orchestrator.server import add_token
 from sdlc_orchestrator.store import Store
@@ -42,7 +43,7 @@ def test_doctor_reports_each_area_and_what_to_do(env):
 def test_doctor_finds_tampering_loose_secrets_and_bad_config(env):
     engine, pid, project = env
     engine.db.execute("UPDATE audit_log SET actor = 'mallory' WHERE seq = 1")
-    secrets = project / ".specify" / "orchestrator" / "secrets"
+    secrets = secrets_dir(project)
     secrets.mkdir()
     (secrets / "prod.env").write_text("X=1\n")
     (secrets / "prod.env").chmod(0o644)

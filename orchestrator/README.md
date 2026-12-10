@@ -22,6 +22,86 @@ writing another `SpecProvider` adapter.
 
 The validation report for Phase 7 is [VALIDATION.md](VALIDATION.md).
 
+## Security: what a coding agent cannot change
+
+A coding agent can edit any file in the project folder. So nothing the
+orchestrator relies on to judge the agent's work lives there unprotected.
+
+**State lives outside the project.** The database (tasks, approvals, the audit
+chain), API token hashes, and deployment and notification secrets are in a
+per-project state folder:
+
+- the folder is `$SDLC_STATE_HOME/<project>-<hash>/` when `SDLC_STATE_HOME` is
+  set;
+- otherwise it is `~/.local/state/sdlc-orchestrator/…`, or
+  `%LOCALAPPDATA%\sdlc-orchestrator\state\…` on Windows;
+- it is created owner-only (`0700`, files `0600`);
+- it is refused if it is inside the project, owned by another user, or open to
+  other users;
+- `sdlc doctor` shows where it is.
+
+The folder's name comes from the project's path, never from a file in the
+project, so an agent cannot point the orchestrator at a database it wrote.
+Only the shared `*.toml` configuration, logs, the bridge inbox and
+verification records stay in `.specify/orchestrator/`.
+
+Projects set up by an earlier version keep their state in the project folder.
+They must run `sdlc migrate-state` once. Until then, every command refuses with
+`state_migration_required` rather than using the old state or starting a new
+one. The migration:
+
+- checks every conflict before moving anything;
+- verifies the audit chain before and after copying the database;
+- moves the token hashes and secrets.
+
+The chain check catches accidental or careless edits. It cannot prove that
+state agents could write was never changed. After moving a project folder, run
+`sdlc migrate-state --source OLD_STATE_FOLDER`.
+
+**Protected configuration.** These files decide whether work passes, or where
+data goes:
+
+- `registry.toml`, `quality.toml`, `environments.toml` and `notifications.toml`;
+- project files run as validators or quality checks, for example
+  `tools/validate.sh` in `--validate tools/validate.sh` or `.venv/bin/pytest`;
+- anything pinned by hand.
+
+Each is pinned by SHA-256 when a person approves it:
+
+```sh
+sdlc config status --validate tools/validate.sh    # approved, changed or never approved
+sdlc config approve --actor rita --validate tools/validate.sh
+sdlc config approve tools/ --actor rita            # a folder: every script a validator calls
+```
+
+How the pins are enforced:
+
+- `sdlc work`, `quality run` and `build` refuse with `config_not_approved`
+  while any protected file is changed or never approved. `notify` refuses
+  while `notifications.toml` is.
+- A file approved while absent is pinned as absent, so an agent creating it
+  counts as a change.
+- A symbolic link is pinned as the link itself.
+- An execution during which a protected file changed fails. It records a
+  `security.config_changed` event, and no further work is claimed until a
+  person approves.
+- `sdlc start` approves the configuration once, when a project is first set
+  up. Every later change needs `sdlc config approve`, which is audited
+  (`config.approved`).
+
+**What this does not cover yet** (see
+[the proposal](proposals/guided-setup-and-dashboard-control.md), M0.3–M0.6):
+
+- **Agents running code as your user.** An agent allowed to run code (any
+  interpreter) still runs as your user and can reach any file you can,
+  including the state folder. Moving state protects against agents limited to
+  the project folder, such as Claude Code's default edit scope. Against
+  agents that run arbitrary code, agent isolation is needed.
+- **Tests and source are not pinned.** Agents are meant to change them.
+- **Scripts called by a validator** are covered only if named on its command
+  line or pinned by hand.
+- **The bridge workflows and inbox** in `.specify/` are not pinned yet.
+
 Phase 1 covers the Spec Kit adapter and artifact management:
 
 - **`SpecProvider` port** (`ports.py`), with `SpecKitAdapter` as its first implementation.
@@ -36,7 +116,7 @@ Phase 1 covers the Spec Kit adapter and artifact management:
     issues, not exceptions.
 - **Artifact versions** (`store.py`). Each scan hashes a feature's documents
   with SHA-256 and records versions that are added, changed or removed in
-  `.specify/orchestrator/state.db` (SQLite).
+  the orchestrator's SQLite database, kept in the state folder outside the project.
 - **Workflow runner** (`speckit/runner.py`). Calls `specify workflow ... --json`
   with a timeout and closed stdin, and maps failures to `AdapterError` codes.
 - **Bridge**, installed into the target project:
@@ -203,7 +283,7 @@ sdlc agent disable copilot --actor ana
 Access control:
 
 - Each person gets their own bearer token. Only its SHA-256 is stored, in
-  `.specify/orchestrator/api-tokens.json`, which is git-ignored.
+  `api-tokens.json` in the state folder, outside the project.
 - Roles nest: `viewer` < `operator` < `approver` < `admin`.
   - Reading needs `viewer`.
   - Approval decisions need `approver`.
@@ -379,7 +459,7 @@ own that.
 
 **Secrets** never enter the database, events, logs or `environments.toml`; only
 their names do. For prod, a value comes from
-`.specify/orchestrator/secrets/prod.env`, which must be mode 600, or from
+`secrets/prod.env` in the state folder, which must be mode 600, or from
 `SDLC_PROD_<NAME>`. A bare `<NAME>` in the environment is never used.
 Commands get only their own environment's secrets, and no
 `SDLC_<ENV>_*` variable of any environment. Secret values are replaced with
@@ -494,7 +574,7 @@ last scan: `approved`, `awaiting_approval`, `in_review`,
 
 ```toml
 [webhooks.approvals]
-url_secret = "APPROVALS_URL"          # value in .specify/orchestrator/secrets/notifications.env
+url_secret = "APPROVALS_URL"          # value in secrets/notifications.env in the state folder
 signing_secret = "APPROVALS_KEY"      # X-SDLC-Signature: sha256=HMAC(body)
 events = ["approval.requested", "deployment.*", "impact.detected"]
 ```
@@ -511,8 +591,9 @@ How delivery works:
 **Operations.**
 
 - `sdlc doctor` checks the database (integrity, schema), the audit chain,
-  Spec Kit and the bridge versions, every configuration file, secret file
-  permissions, `.gitignore`, expired leases, running deployments, stuck
+  where state lives (and any old state left in the project folder), protected
+  configuration, Spec Kit and the bridge versions, every configuration file,
+  secret file permissions, `.gitignore`, expired leases, running deployments, stuck
   planning runs, failing webhooks and API tokens. It exits 3 on errors.
 - `sdlc backup --to FILE` writes a consistent online copy of the state
   database through SQLite's backup API, checks its integrity and makes it

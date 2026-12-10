@@ -17,7 +17,8 @@ from typing import Iterable, Sequence
 
 from .ports import ArtifactRef, ExecutionReport
 
-DEFAULT_DB = Path(".specify") / "orchestrator" / "state.db"
+DB_NAME = "state.db"
+LEGACY_DB = Path(".specify") / "orchestrator" / DB_NAME    # before state moved out of the project
 
 _MIGRATIONS: tuple[str, ...] = (
     """
@@ -387,6 +388,15 @@ _MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX validation_execution ON validation(execution_id);
     CREATE INDEX approval_task ON approval(task_id, id);
     """,
+    # 7: approved versions of the configuration and scripts that decide whether work passes
+    """
+    CREATE TABLE config_pin (
+        path TEXT PRIMARY KEY,
+        sha256 TEXT,
+        approved_by TEXT NOT NULL,
+        approved_at TEXT NOT NULL
+    );
+    """,
 )
 
 
@@ -433,9 +443,19 @@ class Store:
 
     @classmethod
     def for_project(cls, project_root: Path) -> "Store":
-        path = Path(project_root) / DEFAULT_DB
-        ensure_runtime_dir(path.parent)
-        return cls(path)
+        """The project's database, in its state folder outside the project (see statedir)."""
+        from .domain import OrchestratorError
+        from .statedir import WORKSPACE_DIR, ensure_state_dir, private_file
+        path = ensure_state_dir(project_root) / DB_NAME
+        legacy = Path(project_root) / LEGACY_DB
+        if not path.exists() and legacy.exists():
+            raise OrchestratorError("state_migration_required",
+                                    f"State is still in the project folder ({LEGACY_DB.as_posix()}), where agents"
+                                    " can change it. Run `sdlc migrate-state` to move it.")
+        ensure_runtime_dir(Path(project_root) / WORKSPACE_DIR)
+        store = cls(path)
+        private_file(path)
+        return store
 
     def close(self) -> None:
         self.db.close()

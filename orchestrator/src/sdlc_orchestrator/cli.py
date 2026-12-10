@@ -169,13 +169,21 @@ def _cmd_work(args, adapter):
             dispatcher = Dispatcher(e.store.path, root, pid, adapter_factory=SpecKitAdapter,
                                     extra_validators=validators, parallel=args.parallel,
                                     lease_seconds=args.lease)
-            return {"mode": "registry", "ran": [asdict(r) for r in dispatcher.run(args.max_tasks)]}
+            ran = [asdict(r) for r in dispatcher.run(args.max_tasks)]
+            stopped = dispatcher.stopped
+            return {"mode": "registry", "ran": ran,
+                    **({"stopped": {"code": stopped.code, "message": str(stopped)}} if stopped else {})}
         worker = SpecKitWorker(e, adapter, project_root=root, project_id=pid, executor=args.executor,
                                validators=validators, integration=args.integration,
                                lease_seconds=args.lease)
         results = []
         while len(results) < args.max_tasks:
-            result = worker.run_once()
+            try:
+                result = worker.run_once()
+            except OrchestratorError as exc:
+                if exc.code != "config_not_approved" or not results:
+                    raise
+                return {"mode": "single", "ran": results, "stopped": {"code": exc.code, "message": str(exc)}}
             if result is None:
                 break
             results.append(asdict(result))
@@ -192,9 +200,36 @@ def _cmd_start(args, adapter):
         if text:
             raise OrchestratorError("invalid_start", "Give requirements as text or --file, not both.")
         text = Path(args.file).read_text(encoding="utf-8")
-    return _engine(args, adapter, lambda e, root: intake.start(
-        e, adapter, root, e.ensure_project(root, actor=args.actor), actor=args.actor, requirements=text,
-        feature=args.feature, integration=args.integration))
+    from .protect import approve_initial, verify
+
+    def go(e: Orchestrator, root: Path):
+        pid = e.ensure_project(root, actor=args.actor)
+        approve_initial(e, root, pid, args.actor)         # the first approval; later changes need `config approve`
+        verify(e, root)                                  # planning runs an agent
+        return intake.start(e, adapter, root, pid, actor=args.actor, requirements=text,
+                            feature=args.feature, integration=args.integration)
+    return _engine(args, adapter, go)
+
+
+def _cmd_config(args, adapter):
+    from . import protect
+
+    def go(e: Orchestrator, root: Path):
+        if args.action == "status":
+            rows = protect.status(e, root, args.validate)
+            return {"files": rows, "all_approved": all(r["state"] == "approved" for r in rows)}
+        if not args.actor:
+            raise OrchestratorError("actor_required", "config approve needs --actor.")
+        pinned = protect.approve(e, root, _pid(e, root), args.actor, paths=args.paths or None,
+                                 extra_commands=args.validate)
+        return {"approved": pinned}
+    return _engine(args, adapter, go)
+
+
+def _cmd_migrate_state(args, adapter):
+    from .speckit.features import require_project
+    from .statedir import migrate
+    return migrate(require_project(args.project), source=args.source)
 
 
 def _cmd_impact(args, adapter):
@@ -332,6 +367,8 @@ def _cmd_quality(args, adapter):
             return q.sync_checks(e, load(root), actor=args.actor)
         pid = _pid(e, root)
         if args.action == "run":
+            from .protect import verify
+            verify(e, root)                              # check commands and their scripts
             results = q.run_checks(e, root, pid, actor=args.actor, keys=args.check, stage=args.stage)
             return {"runs": results, "all_passed": all(r["status"] == "passed" for r in results)}
         if args.action == "plan":
@@ -374,8 +411,12 @@ def _cmd_env(args, adapter):
 def _cmd_build(args, adapter):
     from .delivery import load
     from .delivery import service as d
-    return _engine(args, adapter, lambda e, root: d.build(e, root, _pid(e, root), load(root).build,
-                                                          args.version, actor=args.actor))
+    from .protect import verify
+
+    def go(e: Orchestrator, root: Path):
+        verify(e, root)                                  # build commands come from environments.toml
+        return d.build(e, root, _pid(e, root), load(root).build, args.version, actor=args.actor)
+    return _engine(args, adapter, go)
 
 
 def _cmd_builds(args, adapter):
@@ -607,6 +648,16 @@ def build_parser() -> argparse.ArgumentParser:
     nt.add_argument("action", nargs="?", default="send", choices=["send", "status"])
     nt.add_argument("--watch", action="store_true", help="Keep sending until interrupted")
     nt.add_argument("--interval", type=float, default=5.0)
+    cf = add("config", _cmd_config, "Show or approve the protected configuration and validator scripts.")
+    cf.add_argument("action", choices=["status", "approve"])
+    cf.add_argument("paths", nargs="*", help="Files or folders to approve (default: every protected file)")
+    cf.add_argument("--validate", action="append", default=[], metavar="CMD",
+                    help="Also cover the files this validator command runs (as given to `sdlc work`)")
+    cf.add_argument("--actor", help="Who approves (required for approve)")
+    ms = add("migrate-state", _cmd_migrate_state,
+             "Move state, tokens and secrets out of the project folder, where agents can change them.")
+    ms.add_argument("--source", type=Path,
+                    help="A previous state folder (after moving the project) instead of the project folder")
     add("doctor", _cmd_doctor, "Check this installation: database, audit chain, bridge, config, secrets.")
     add("backup", _cmd_backup, "Write a consistent, verified copy of the state database.") \
         .add_argument("--to", required=True, help="New file to write (never overwritten)")

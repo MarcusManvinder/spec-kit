@@ -11,6 +11,7 @@ import pytest
 
 from sdlc_orchestrator import cli
 from sdlc_orchestrator.assignment import sync_registry
+from sdlc_orchestrator.protect import approve
 from sdlc_orchestrator.engine import Orchestrator
 from sdlc_orchestrator.registry import AgentSpec, Registry, SkillOffer, SkillSpec
 from sdlc_orchestrator.speckit import SpecKitAdapter
@@ -29,6 +30,7 @@ def env(project):
     store = Store.for_project(project)
     engine = Orchestrator(store)
     pid = engine.ensure_project(project)
+    approve(engine, project, pid, "ana")
     engine.release_stage(pid, "implementation", "ana", exception_reason="test")
     yield engine, pid, project
     store.close()
@@ -148,6 +150,10 @@ def test_work_uses_the_dispatcher_once_agents_are_registered(env, capsys):
     engine.add_task(pid, "T001", "x", stage="implementation", skill="build")
     assert cli.main(["registry-sync", "--actor", "ana", "--project", str(project)]) == 0
     assert json.loads(capsys.readouterr().out)["agents_added"] == ["runner"]
+    assert cli.main(["work", "--project", str(project)]) == 2               # registry.toml is new: not approved
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "config_not_approved"
+    assert cli.main(["config", "approve", "--actor", "rita", "--project", str(project)]) == 0
+    capsys.readouterr()
     assert cli.main(["work", "--project", str(project)]) == 0
     worked = json.loads(capsys.readouterr().out)
     assert worked["mode"] == "registry" and worked["ran"][0]["state"] == "completed"

@@ -1,6 +1,11 @@
 # Candidate release: guided setup and dashboard control
 
-Status: proposal for separate evaluation. Nothing here is implemented.
+Status: proposal for separate evaluation. Most of M0.1 and M0.2 is implemented
+as a fix: the database, token hashes and secrets live outside the project, and
+configuration and validator scripts are pinned. Not yet done: moving logs and
+evidence copies out of the project, pinning the bridge files, and two-person
+approval for changes that widen agent permissions. Nothing else here is
+implemented.
 
 **Security is the first priority.** Where security and convenience conflict,
 this proposal chooses security and lists the cost. Every part below is

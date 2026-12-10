@@ -4,8 +4,9 @@ Values never enter the orchestrator's database, the audit log, events or
 ``environments.toml``; only their names do. For an environment ``prod`` and a
 secret ``DATABASE_URL`` the value comes from, in order:
 
-1. ``.specify/orchestrator/secrets/prod.env`` (``NAME=value`` lines; the file
-   must not be readable by group or others, and the directory is git-ignored);
+1. ``secrets/prod.env`` in the project's state folder, outside the project
+   where agents work (``NAME=value`` lines; the file must not be readable by
+   group or others);
 2. the process environment variable ``SDLC_PROD_DATABASE_URL``.
 
 A bare ``DATABASE_URL`` in the environment is never used, so a value meant for
@@ -27,7 +28,6 @@ from typing import Mapping, Sequence
 from ..domain import OrchestratorError
 from ..envsafe import safe_environ
 
-SECRETS_DIR = Path(".specify") / "orchestrator" / "secrets"
 _LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$")
 _TAIL = 200_000
 
@@ -51,7 +51,8 @@ def _read_file(path: Path) -> dict[str, str]:
 
 def resolve(project_root: Path, environment: str, names: Sequence[str]) -> tuple[dict[str, str], list[str]]:
     """(values, missing names) for one environment."""
-    path = Path(project_root) / SECRETS_DIR / f"{environment}.env"
+    from ..statedir import secrets_dir
+    path = secrets_dir(project_root) / f"{environment}.env"
     from_file = _read_file(path) if path.is_file() else {}
     values, missing = {}, []
     for name in names:
