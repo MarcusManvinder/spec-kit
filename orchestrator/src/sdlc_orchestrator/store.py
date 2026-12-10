@@ -397,6 +397,15 @@ _MIGRATIONS: tuple[str, ...] = (
         approved_at TEXT NOT NULL
     );
     """,
+    # 8: an admin's recorded reason for running agents without isolation (M0.3)
+    """
+    CREATE TABLE isolation_exception (
+        project_id TEXT PRIMARY KEY REFERENCES project(id),
+        reason TEXT NOT NULL,
+        accepted_by TEXT NOT NULL,
+        accepted_at TEXT NOT NULL
+    );
+    """,
 )
 
 

@@ -14,6 +14,7 @@ Phase 4 (dashboard): serve, token.
 Phase 5 (quality): quality sync|run|status|plan, defects, defect waive.
 Phase 6 (delivery): env, build, builds, deploy, rollback, ci.
 Phase 7 (intake): start, impact; doctor, backup, notify.
+Security: config, migrate-state, isolation.
 Run ``sdlc <command> --help`` for each.
 
 Exit status: 0 on success, 2 on an expected error (JSON ``error`` object on
@@ -98,11 +99,16 @@ def _cmd_install(args, adapter: SpecKitAdapter) -> Any:
 
 
 def _cmd_run_task(args, adapter: SpecKitAdapter) -> Any:
-    outcome = adapter.run_stage(args.project, "task",
-                                {"task_id": args.task_id, "integration": args.integration})
-    data = asdict(outcome)
-    data["status"] = outcome.status.value
-    return data
+    from .protect import verify
+
+    def go(e: Orchestrator, root: Path):
+        verify(e, root)
+        outcome = _isolated(e, root, _pid(e, root), lambda: adapter.run_stage(
+            root, "task", {"task_id": args.task_id, "integration": args.integration}))
+        data = asdict(outcome)
+        data["status"] = outcome.status.value
+        return data
+    return _engine(args, adapter, go)
 
 
 def _cmd_ingest(args, adapter: SpecKitAdapter) -> Any:
@@ -124,6 +130,13 @@ def _engine(args, adapter: SpecKitAdapter, fn):
 
 def _pid(engine: Orchestrator, root: Path) -> str:
     return engine.project_for_root(root)
+
+
+def _isolated(engine: Orchestrator, root: Path, project_id: str, fn):
+    """Run ``fn`` in the project's isolation session: agent and project code run only in its sandbox."""
+    from .isolation import session
+    with session(engine, root, project_id):
+        return fn()
 
 
 def _cmd_init(args, adapter):
@@ -165,6 +178,9 @@ def _cmd_work(args, adapter):
 
     def go(e: Orchestrator, root: Path):
         pid = _pid(e, root)
+        return _isolated(e, root, pid, lambda: work(e, root, pid))
+
+    def work(e: Orchestrator, root: Path, pid: str):
         if e._one("SELECT 1 AS x FROM agent WHERE registered = 1") is not None:
             dispatcher = Dispatcher(e.store.path, root, pid, adapter_factory=SpecKitAdapter,
                                     extra_validators=validators, parallel=args.parallel,
@@ -206,8 +222,9 @@ def _cmd_start(args, adapter):
         pid = e.ensure_project(root, actor=args.actor)
         approve_initial(e, root, pid, args.actor)         # the first approval; later changes need `config approve`
         verify(e, root)                                  # planning runs an agent
-        return intake.start(e, adapter, root, pid, actor=args.actor, requirements=text,
-                            feature=args.feature, integration=args.integration)
+        return _isolated(e, root, pid, lambda: intake.start(
+            e, adapter, root, pid, actor=args.actor, requirements=text, feature=args.feature,
+            integration=args.integration))
     return _engine(args, adapter, go)
 
 
@@ -223,6 +240,35 @@ def _cmd_config(args, adapter):
         pinned = protect.approve(e, root, _pid(e, root), args.actor, paths=args.paths or None,
                                  extra_commands=args.validate)
         return {"approved": pinned}
+    return _engine(args, adapter, go)
+
+
+def _cmd_isolation(args, adapter):
+    from . import isolation
+
+    def go(e: Orchestrator, root: Path):
+        pid = _pid(e, root)
+        if args.action in ("accept-unisolated", "revoke-exception", "check") and not args.actor:
+            raise OrchestratorError("actor_required", f"isolation {args.action} needs --actor.")
+        if args.action == "accept-unisolated":
+            return isolation.accept_unisolated(e, pid, args.actor, args.reason or "")
+        if args.action == "revoke-exception":
+            return isolation.revoke_exception(e, pid, args.actor)
+        if args.action == "status":
+            settings = isolation.load(root)
+            return {"settings": asdict(settings) if settings else None, "exception": isolation.exception_for(e, pid)}
+        if args.action == "check":
+            return _isolated(e, root, pid, lambda: isolation.check(e, root, pid, args.actor))
+        command = list(args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd)
+        if not command:
+            raise OrchestratorError("command_required", "Give the command after --, e.g. `isolation exec -- ls`.")
+
+        def run_it():
+            if not isolation.current().isolated:
+                raise OrchestratorError("isolation_inactive", "isolation exec needs a container (mode = \"container\").")
+            done = isolation.run(command, cwd=root, stdout=2, stderr=2)   # keep stdout for the JSON result
+            return {"command": command, "exit_code": done.returncode, "all_passed": done.returncode == 0}
+        return _isolated(e, root, pid, run_it)
     return _engine(args, adapter, go)
 
 
@@ -369,7 +415,8 @@ def _cmd_quality(args, adapter):
         if args.action == "run":
             from .protect import verify
             verify(e, root)                              # check commands and their scripts
-            results = q.run_checks(e, root, pid, actor=args.actor, keys=args.check, stage=args.stage)
+            results = _isolated(e, root, pid, lambda: q.run_checks(e, root, pid, actor=args.actor,
+                                                                   keys=args.check, stage=args.stage))
             return {"runs": results, "all_passed": all(r["status"] == "passed" for r in results)}
         if args.action == "plan":
             return q.plan(e, pid, actor=args.actor)
@@ -415,7 +462,9 @@ def _cmd_build(args, adapter):
 
     def go(e: Orchestrator, root: Path):
         verify(e, root)                                  # build commands come from environments.toml
-        return d.build(e, root, _pid(e, root), load(root).build, args.version, actor=args.actor)
+        pid = _pid(e, root)
+        return _isolated(e, root, pid, lambda: d.build(e, root, pid, load(root).build, args.version,
+                                                       actor=args.actor))
     return _engine(args, adapter, go)
 
 
@@ -654,6 +703,12 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--validate", action="append", default=[], metavar="CMD",
                     help="Also cover the files this validator command runs (as given to `sdlc work`)")
     cf.add_argument("--actor", help="Who approves (required for approve)")
+    iso = add("isolation", _cmd_isolation,
+              "Agent isolation: status, check, exec -- CMD, accept-unisolated, revoke-exception.")
+    iso.add_argument("action", choices=["status", "check", "exec", "accept-unisolated", "revoke-exception"])
+    iso.add_argument("--actor", help="Who is doing this (required except for status and exec)")
+    iso.add_argument("--reason", help="Why agents may run without isolation (accept-unisolated)")
+    iso.add_argument("cmd", nargs="*", help="exec: the command to run in the container, after --")
     ms = add("migrate-state", _cmd_migrate_state,
              "Move state, tokens and secrets out of the project folder, where agents can change them.")
     ms.add_argument("--source", type=Path,

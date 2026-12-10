@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..domain import STAGE_BY_KEY, OrchestratorError, TaskState, ValidationResult, can_transition
-from ..envsafe import safe_environ
+from .. import isolation
 from ..engine import Claim, Orchestrator, _canonical, _new_id, _ts
 from .config import SEVERITIES, CheckSpec, severity_rank
 from .reports import (
@@ -133,9 +133,8 @@ def execute(engine: Orchestrator, spec: CheckSpec, project_root: Path,
     problem: str | None = None
     try:
         with open(root / log_rel, "w", encoding="utf-8", errors="replace") as log:
-            proc = subprocess.run(list(spec.command), cwd=str(root), stdout=log, stderr=subprocess.STDOUT,
-                                  stdin=subprocess.DEVNULL, timeout=spec.timeout,
-                                  env=safe_environ(env))
+            proc = isolation.run(spec.command, cwd=root, extra_env=env, stdout=log, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, timeout=spec.timeout)
         exit_code = proc.returncode
     except subprocess.TimeoutExpired:
         problem = f"timed out after {spec.timeout:.0f}s"

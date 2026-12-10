@@ -2,10 +2,11 @@
 
 Status: proposal for separate evaluation. Most of M0.1 and M0.2 is implemented
 as a fix: the database, token hashes and secrets live outside the project, and
-configuration and validator scripts are pinned. Not yet done: moving logs and
-evidence copies out of the project, pinning the bridge files, and two-person
-approval for changes that widen agent permissions. Nothing else here is
-implemented.
+configuration and validator scripts are pinned. M0.3 is implemented with Docker
+containers, with network limits enforced by an allow-list proxy. Not yet done:
+moving logs and evidence copies out of the project, pinning the bridge files,
+two-person approval for changes that widen agent permissions, and isolating
+deployment commands. Nothing else here is implemented.
 
 **Security is the first priority.** Where security and convenience conflict,
 this proposal chooses security and lists the cost. Every part below is
@@ -464,12 +465,13 @@ Decided:
 - **Isolation uses Docker containers** (decided 2026-12-10). A dedicated OS
   user is recorded as a possible later option, not built now. Without Docker,
   agents do not run unless the `--accept-unisolated` exception is recorded.
+- **Network limits are enforced by the orchestrator** (decided 2026-12-10).
+  Agent containers join a Docker network with no route out; an allow-list
+  proxy is the only way out.
 
 Open:
 
-1. **Network limits.** Should egress limits be enforced by the orchestrator
-   (container network settings) or only documented and checked by `doctor`?
-2. **Validators per task.** Should test-first tasks be handled in this release
+1. **Validators per task.** Should test-first tasks be handled in this release
    through profile-defined checks per task kind, or separately?
-3. **Signed audit exports.** Should audit exports be signed for evidence kept
+2. **Signed audit exports.** Should audit exports be signed for evidence kept
    outside the machine?

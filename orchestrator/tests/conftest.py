@@ -14,6 +14,22 @@ def state_home(tmp_path_factory, monkeypatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def unisolated_for_tests(request, monkeypatch):
+    """Tests run their fake agents on this machine, as if an admin had recorded an exception.
+
+    Tests of isolation itself opt out with ``@pytest.mark.real_isolation``.
+    """
+    from sdlc_orchestrator import isolation
+    if request.node.get_closest_marker("real_isolation"):
+        yield None
+        return
+    sandbox = isolation.Unisolated("tests run fake agents on the host")
+    monkeypatch.setattr(isolation, "resolve", lambda *a, **k: sandbox)
+    with isolation.activate(sandbox):
+        yield sandbox
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     """A minimal Spec Kit project layout: .specify/ plus one feature."""

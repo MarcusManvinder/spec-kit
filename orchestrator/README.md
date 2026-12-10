@@ -61,7 +61,8 @@ state agents could write was never changed. After moving a project folder, run
 **Protected configuration.** These files decide whether work passes, or where
 data goes:
 
-- `registry.toml`, `quality.toml`, `environments.toml` and `notifications.toml`;
+- `registry.toml`, `quality.toml`, `environments.toml`, `notifications.toml`
+  and `isolation.toml`;
 - project files run as validators or quality checks, for example
   `tools/validate.sh` in `--validate tools/validate.sh` or `.venv/bin/pytest`;
 - anything pinned by hand.
@@ -89,14 +90,85 @@ How the pins are enforced:
   up. Every later change needs `sdlc config approve`, which is audited
   (`config.approved`).
 
-**What this does not cover yet** (see
-[the proposal](proposals/guided-setup-and-dashboard-control.md), M0.3–M0.6):
+**Agent isolation.** Coding agents, and the project code they write, run in a
+Docker container. That covers `command` agents; Spec Kit task, revision and
+planning runs; validators; quality checks; and builds. The container:
 
-- **Agents running code as your user.** An agent allowed to run code (any
-  interpreter) still runs as your user and can reach any file you can,
-  including the state folder. Moving state protects against agents limited to
-  the project folder, such as Claude Code's default edit scope. Against
-  agents that run arbitrary code, agent isolation is needed.
+- sees the project at `/workspace` and nothing else of this machine: not the
+  state folder, not your home folder, not other projects;
+- gets `.git` read-only, because git hooks or settings written there would
+  run on this machine the next time anyone uses git;
+- runs as your uid with every capability dropped, `no-new-privileges`, a
+  read-only root filesystem and a process limit;
+- receives only the task's variables and the variables you name in
+  `pass_env`, never your environment;
+- has no network, or a network with no route out except an allow-list
+  proxy. The proxy accepts HTTPS tunnels to the hosts you list, by exact
+  name, and refuses everything else. Its decisions are kept in the state
+  folder under `egress/`.
+
+Set it up once per project:
+
+```sh
+docker build -f orchestrator/isolation/Dockerfile \
+    --build-arg CLAUDE_CODE_VERSION=<version> -t sdlc-agent .   # from the repository root
+docker images --digests sdlc-agent                              # note the digest
+```
+
+```toml
+# .specify/orchestrator/isolation.toml (protected: changes need `sdlc config approve`)
+mode = "container"
+image = "sdlc-agent@sha256:<digest>"      # by digest, so a re-tagged image cannot be swapped in
+network = "allowlist"                     # or "none"
+allow_hosts = ["api.anthropic.com"]       # add e.g. "pypi.org", "files.pythonhosted.org" if tasks install packages
+pass_env = ["ANTHROPIC_API_KEY"]          # the agent's credential; nothing else is passed
+# git = "read-write"                      # only if agents must commit
+# memory = "4g"
+# cpus = "2"
+```
+
+```sh
+sdlc config approve --actor rita
+sdlc isolation check --actor rita         # probes from inside the container; every probe must pass
+sdlc isolation exec -- python3 -m venv .venv   # build the project's environment inside the container
+```
+
+Without `isolation.toml`, `sdlc work`, `start`, `run-task`, `quality run` and
+`build` refuse with `isolation_not_configured`. Every code path that runs
+agent or project code goes through one function, and it refuses outside an
+isolation session, so a forgotten path fails closed. To run on this machine
+anyway, an admin records why:
+`sdlc isolation accept-unisolated --reason "..." --actor NAME`. The reason is
+kept in the state database and audited (`security.isolation_exception`).
+`sdlc doctor` reports it as an error until it is revoked with
+`sdlc isolation revoke-exception`. Each execution's evidence records how it
+was isolated. A dedicated OS user is not offered as an alternative; it may be
+added later as another mode.
+
+Things to know:
+
+- The image needs `python3` (for the proxy and the probe), `specify` and the
+  agent CLI. `orchestrator/isolation/Dockerfile` builds one with Claude Code
+  and Spec Kit from this checkout.
+- Agents need an API key (`pass_env`). Your own sign-in on this machine is in
+  your home folder, which the container cannot see.
+- A `.venv` made on macOS or Windows does not work in the Linux container.
+  Create it with `sdlc isolation exec`, and point validators at it as usual.
+- On macOS and Windows, Docker runs in a virtual machine, so each task
+  starts a few seconds slower.
+- Set `SDLC_DOCKER` to use a specific Docker CLI. A `docker` inside the
+  project is refused.
+
+**What this does not cover yet** (see
+[the proposal](proposals/guided-setup-and-dashboard-control.md), M0.4–M0.6):
+
+- **Deployments, provisioning and health checks** run on this machine with
+  the environment's secrets. They are operator commands from the protected
+  `environments.toml`; keep them from calling scripts agents can change, or
+  run `sdlc deploy execute` from an account agents do not use.
+- **Agents can still write any file in the project**, including scripts a
+  person might later run on this machine. Review changes before running
+  project code outside the container.
 - **Tests and source are not pinned.** Agents are meant to change them.
 - **Scripts called by a validator** are covered only if named on its command
   line or pinned by hand.

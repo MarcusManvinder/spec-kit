@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .. import isolation
 from ..envsafe import safe_environ
 from ..ports import AdapterError, RunOutcome, RunStatus
 
@@ -45,15 +46,18 @@ class SpecifyCli:
                                f"The Spec Kit CLI ({self.executable!r}) is not on PATH.")
         return found
 
-    def call(self, project_root: Path, args: Sequence[str]) -> tuple[int, str, str]:
-        argv = [self._resolve(), *args]
-        env = safe_environ(self.env)
+    def call(self, project_root: Path, args: Sequence[str], *, isolated: bool = False) -> tuple[int, str, str]:
+        """Run ``specify``. ``isolated`` calls start agents, so they run in the isolation session's sandbox."""
+        options = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=self.timeout,
+                       stdin=subprocess.DEVNULL)   # never let a gate block on a prompt
         try:
-            proc = subprocess.run(
-                argv, cwd=str(project_root), capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=self.timeout, env=env,
-                stdin=subprocess.DEVNULL,   # never let a gate block on a prompt
-            )
+            if isolated:
+                sandbox = isolation.current()
+                exe = self._resolve() if not sandbox.isolated else _container_name(self.executable)
+                proc = sandbox.run([exe, *args], cwd=Path(project_root), extra_env=self.env, **options)
+            else:
+                proc = subprocess.run([self._resolve(), *args], cwd=str(project_root),
+                                      env=safe_environ(self.env), **options)
         except subprocess.TimeoutExpired as exc:
             raise AdapterError("specify_timeout",
                                f"specify {' '.join(args[:2])} exceeded {self.timeout:.0f}s.",
@@ -62,8 +66,8 @@ class SpecifyCli:
             raise AdapterError("specify_unavailable", str(exc), retryable=True) from exc
         return proc.returncode, proc.stdout, proc.stderr
 
-    def json_call(self, project_root: Path, args: Sequence[str]) -> RunOutcome:
-        code, out, err = self.call(project_root, args)
+    def json_call(self, project_root: Path, args: Sequence[str], *, isolated: bool = False) -> RunOutcome:
+        code, out, err = self.call(project_root, args, isolated=isolated)
         payload = _parse_payload(out)
         if payload is None:
             raise AdapterError(
@@ -73,6 +77,12 @@ class SpecifyCli:
                 details={"exit_code": code, "stderr_tail": err[-_STDERR_TAIL:]},
             )
         return to_outcome(payload)
+
+
+def _container_name(executable: str) -> str:
+    """Inside the container, ``specify`` is found on the image's PATH; a host path means nothing there."""
+    name = Path(executable).name
+    return name if name and "/" not in executable and "\\" not in executable else "specify"
 
 
 def _parse_payload(stdout: str) -> dict[str, Any] | None:
@@ -129,11 +139,13 @@ class WorkflowRunner:
 
     def run(self, project_root: Path, workflow: str,
             inputs: Mapping[str, str] | None = None) -> RunOutcome:
-        return self.cli.json_call(project_root, ["workflow", "run", workflow, *input_args(inputs), "--json"])
+        return self.cli.json_call(project_root, ["workflow", "run", workflow, *input_args(inputs), "--json"],
+                                  isolated=True)
 
     def resume(self, project_root: Path, run_id: str,
                inputs: Mapping[str, str] | None = None) -> RunOutcome:
-        return self.cli.json_call(project_root, ["workflow", "resume", run_id, *input_args(inputs), "--json"])
+        return self.cli.json_call(project_root, ["workflow", "resume", run_id, *input_args(inputs), "--json"],
+                                  isolated=True)
 
     def status(self, project_root: Path, run_id: str) -> RunOutcome:
         return self.cli.json_call(project_root, ["workflow", "status", run_id, "--json"])

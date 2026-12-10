@@ -50,6 +50,11 @@ def test_bridge_reports_a_failed_implement_inside_a_completed_run(speckit_projec
     assert 'version: "0.2.0"' in installed_yml.read_text()
     assert "inputs.instructions" in installed_yml.read_text()
 
+    # run-task starts an agent: only for a registered project with approved configuration.
+    code, refused = _sdlc(capsys, "run-task", "T001", "--project", proj)
+    assert code == 2 and refused["error"]["code"] in ("config_not_approved", "project_not_found")
+    assert _sdlc(capsys, "init", "--project", proj)[0] == 0
+    assert _sdlc(capsys, "config", "approve", "--actor", "lead", "--project", proj)[0] == 0
     code, run = _sdlc(capsys, "run-task", "T001", "--project", proj)
     assert code == 0
     assert run["status"] == "completed"          # what Spec Kit says about the run
