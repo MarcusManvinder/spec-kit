@@ -386,3 +386,77 @@ def test_validators_run_through_the_active_sandbox(project):
         assert CommandValidator.parse("pytest -q").run(project, claim).passed
     assert calls == [(["pytest", "-q"], {"SDLC_TASK_REF": "T001", "SDLC_TASK_ID": "t",
                                          "SDLC_EXECUTION_ID": "e", "SDLC_INSTRUCTIONS": ""})]
+
+
+# ---------------------------------------------------------------------------
+# values for pass_env from secrets/agent.env in the state folder
+
+def _agent_env(project, text, mode=0o600):
+    created = isolation.create_agent_env(project)
+    path = Path(created["path"])
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+@real_isolation
+def test_pass_env_values_come_from_the_state_folder_file(env, fake_docker, monkeypatch, capsys):
+    engine, pid, project = env
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "from-host")
+    monkeypatch.delenv("OTHER_KEY", raising=False)
+    _write(project, f'mode = "container"\nimage = "{IMAGE}"\nnetwork = "none"\n'
+                    'pass_env = ["ANTHROPIC_API_KEY", "OTHER_KEY"]\n')
+    path = _agent_env(project, "ANTHROPIC_API_KEY=sk-from-file\nNOT_LISTED=keep-me-on-the-host\n")
+    assert not path.is_relative_to(project.resolve()) and path.stat().st_mode & 0o077 == 0
+    approve(engine, project, pid, "ana")
+
+    with isolation.session(engine, project, pid) as box:
+        done = box.run([sys.executable, "-c", "import os, json; print(json.dumps(dict(os.environ)))"],
+                       cwd=project, capture_output=True, text=True)
+    seen = json.loads(done.stdout)
+    assert seen["ANTHROPIC_API_KEY"] == "sk-from-file"           # the file wins over the host's value
+    assert "NOT_LISTED" not in seen and "OTHER_KEY" not in seen
+    (run,) = [c for c in fake_docker() if c[0] == "run"]
+    assert "sk-from-file" not in " ".join(run) and "ANTHROPIC_API_KEY" in run
+    assert "sk-from-file" not in repr(box)
+
+    # status and doctor name the source of each value, never the value
+    assert cli.main(["isolation", "status", "--project", str(project)]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)["pass_env"] == {"ANTHROPIC_API_KEY": "agent.env", "OTHER_KEY": "missing"}
+    assert "sk-from-file" not in out and "keep-me-on-the-host" not in out
+    cli.main(["doctor", "--project", str(project)])
+    checks = {c["check"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert checks["agent isolation"]["status"] == "warn" and "OTHER_KEY" in checks["agent isolation"]["detail"]
+
+
+@real_isolation
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_an_agent_env_file_others_can_read_or_a_link_is_refused(env, fake_docker, tmp_path):
+    engine, pid, project = env
+    _write(project, f'mode = "container"\nimage = "{IMAGE}"\nnetwork = "none"\npass_env = ["ANTHROPIC_API_KEY"]\n')
+    approve(engine, project, pid, "ana")
+    path = _agent_env(project, "ANTHROPIC_API_KEY=x\n", mode=0o644)
+    with pytest.raises(OrchestratorError) as err:
+        isolation.resolve(engine, project, pid)
+    assert err.value.code == "insecure_secrets_file"
+    path.unlink()
+    elsewhere = tmp_path / "planted.env"
+    elsewhere.write_text("ANTHROPIC_API_KEY=x\n")
+    elsewhere.chmod(0o600)
+    path.symlink_to(elsewhere)
+    with pytest.raises(OrchestratorError) as err:
+        isolation.resolve(engine, project, pid)
+    assert err.value.code == "insecure_secrets_file"
+
+
+def test_env_file_is_created_private_and_never_overwritten(project, capsys):
+    from sdlc_orchestrator.statedir import ensure_state_dir
+    ensure_state_dir(project)
+    first = isolation.create_agent_env(project)
+    path = Path(first["path"])
+    assert first["created"] and path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    path.write_text("ANTHROPIC_API_KEY=mine\n")
+    assert isolation.create_agent_env(project)["created"] is False
+    assert path.read_text() == "ANTHROPIC_API_KEY=mine\n"

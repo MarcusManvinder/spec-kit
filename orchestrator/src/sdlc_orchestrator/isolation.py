@@ -15,7 +15,11 @@ The container:
 - runs as the invoking user's uid, with all capabilities dropped,
   ``no-new-privileges``, a read-only root filesystem and a process limit;
 - receives only the task variables and the environment variables named in
-  ``pass_env`` (for example the agent's API key), never the host environment;
+  ``pass_env`` (for example the agent's API key), never the host environment.
+  Their values come from ``secrets/agent.env`` in the state folder (owner-only,
+  outside the project, so agents cannot read the file or change it), or else
+  from the orchestrator's own environment. Only names in ``pass_env`` are
+  taken from that file; anything else in it stays on the host;
 - has no network (``network = "none"``), or only a network with no route out
   plus an allow-list proxy (``network = "allowlist"``, see ``egress_proxy``).
 
@@ -47,6 +51,7 @@ from .domain import OrchestratorError
 from .envsafe import SCOPED, safe_environ
 
 MANIFEST = PurePosixPath(".specify", "orchestrator", "isolation.toml")
+AGENT_ENV = "agent.env"
 DOCKER_ENV = "SDLC_DOCKER"
 WORKDIR = "/workspace"
 HOME = "/home/agent"
@@ -141,6 +146,55 @@ def load(project_root: Path) -> Settings | None:
 
 
 # ---------------------------------------------------------------------------
+# values for pass_env, from the state folder
+
+def agent_env_path(project_root: Path) -> Path:
+    from .statedir import secrets_dir
+    return secrets_dir(project_root) / AGENT_ENV
+
+
+def agent_env_file(project_root: Path) -> dict[str, str]:
+    """``NAME=value`` lines of ``secrets/agent.env``; refused if others can read it or it is a link."""
+    from .delivery.secrets import _read_file
+    path = agent_env_path(project_root)
+    if path.is_symlink():
+        raise OrchestratorError("insecure_secrets_file", f"{path} is a symbolic link; use a regular file.")
+    return _read_file(path) if path.is_file() else {}
+
+
+def pass_env_values(settings: Settings, project_root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """(values, source of each name): ``agent.env`` first, then this process's environment."""
+    from_file = agent_env_file(project_root)
+    values, sources = {}, {}
+    for name in settings.pass_env:
+        if from_file.get(name):
+            values[name], sources[name] = from_file[name], "agent.env"
+        elif os.environ.get(name):
+            values[name], sources[name] = os.environ[name], "environment"
+        else:
+            sources[name] = "missing"
+    return values, sources
+
+
+def create_agent_env(project_root: Path) -> dict[str, Any]:
+    """Create an empty, owner-only ``agent.env`` for a person to fill in. Never overwrites."""
+    from .statedir import ensure_state_dir
+    folder = ensure_state_dir(project_root) / agent_env_path(project_root).parent.name
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        folder.chmod(0o700)
+    path = agent_env_path(project_root)
+    created = False
+    if not path.exists() and not path.is_symlink():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("# Values for the names in isolation.toml's pass_env, one NAME=value per line.\n"
+                         "# Only those names are passed to agent containers. Keep this file private (0600).\n")
+        created = True
+    return {"path": str(path), "created": created}
+
+
+# ---------------------------------------------------------------------------
 # the audited exception for running without isolation
 
 def exception_for(engine, project_id: str) -> dict[str, Any] | None:
@@ -220,6 +274,7 @@ class Container:
     network_name: str | None = field(default=None, init=False)
     proxy_name: str | None = field(default=None, init=False)
     egress_log: Path | None = field(default=None, init=False)
+    pass_values: Mapping[str, str] = field(default_factory=dict, repr=False)   # secrets: never shown
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
@@ -335,8 +390,11 @@ class Container:
             timeout: float | None = None, **kwargs: Any) -> subprocess.CompletedProcess:
         name = f"sdlc-run-{self.token}-{secrets.token_hex(4)}"
         cmd = self.command(argv, cwd=cwd, names=sorted(extra_env or {}), name=name)
+        # Values reach the container through the docker CLI's environment and `-e NAME`,
+        # so they are never on a command line.
+        env = safe_environ({**self.pass_values, **(extra_env or {})})
         try:
-            return subprocess.run(cmd, cwd=str(self.root), env=safe_environ(extra_env), timeout=timeout, **kwargs)
+            return subprocess.run(cmd, cwd=str(self.root), env=env, timeout=timeout, **kwargs)
         except BaseException:
             # A timeout or interrupt stops the docker CLI, not the container: remove it as well.
             self._docker("rm", "-f", name, timeout=60)
@@ -369,7 +427,8 @@ def resolve(engine, root: Path, project_id: str) -> Sandbox:
     settings = load(root)
     exception = exception_for(engine, project_id)
     if settings is not None and settings.mode == "container":
-        return Container(settings, root, docker_executable(), ensure_state_dir(root))
+        values, _ = pass_env_values(settings, root)
+        return Container(settings, root, docker_executable(), ensure_state_dir(root), pass_values=values)
     if exception is not None:
         return Unisolated(exception["reason"])
     if settings is None:

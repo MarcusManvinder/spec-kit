@@ -256,7 +256,13 @@ def _cmd_isolation(args, adapter):
             return isolation.revoke_exception(e, pid, args.actor)
         if args.action == "status":
             settings = isolation.load(root)
-            return {"settings": asdict(settings) if settings else None, "exception": isolation.exception_for(e, pid)}
+            sources = isolation.pass_env_values(settings, root)[1] if settings else {}
+            return {"settings": asdict(settings) if settings else None, "pass_env": sources,
+                    "agent_env": str(isolation.agent_env_path(root)), "exception": isolation.exception_for(e, pid)}
+        if args.action == "env-file":
+            settings = isolation.load(root)
+            return {**isolation.create_agent_env(root),
+                    "pass_env": isolation.pass_env_values(settings, root)[1] if settings else {}}
         if args.action == "check":
             return _isolated(e, root, pid, lambda: isolation.check(e, root, pid, args.actor))
         command = list(args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd)
@@ -704,8 +710,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Also cover the files this validator command runs (as given to `sdlc work`)")
     cf.add_argument("--actor", help="Who approves (required for approve)")
     iso = add("isolation", _cmd_isolation,
-              "Agent isolation: status, check, exec -- CMD, accept-unisolated, revoke-exception.")
-    iso.add_argument("action", choices=["status", "check", "exec", "accept-unisolated", "revoke-exception"])
+              "Agent isolation: status, check, exec -- CMD, env-file, accept-unisolated, revoke-exception.")
+    iso.add_argument("action", choices=["status", "check", "exec", "env-file", "accept-unisolated",
+                                        "revoke-exception"])
     iso.add_argument("--actor", help="Who is doing this (required except for status and exec)")
     iso.add_argument("--reason", help="Why agents may run without isolation (accept-unisolated)")
     iso.add_argument("cmd", nargs="*", help="exec: the command to run in the container, after --")
