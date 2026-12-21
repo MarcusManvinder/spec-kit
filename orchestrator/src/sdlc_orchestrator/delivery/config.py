@@ -22,7 +22,7 @@
 
     [ci]
     provider = "github"
-    install = "pip install 'sdlc-orchestrator @ git+https://github.com/OWNER/REPO#subdirectory=orchestrator'"
+    install = "pip install 'sdlc-orchestrator @ git+https://github.com/MarcusManvinder/spec-kit.git@<commit>#subdirectory=orchestrator'"
 
 Environments are ``dev``, ``test``, ``staging`` and ``prod``. ``prod`` is always
 protected: a deployment there needs the environment name typed as

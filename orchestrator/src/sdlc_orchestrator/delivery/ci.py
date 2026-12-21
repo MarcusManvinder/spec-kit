@@ -32,7 +32,7 @@ def render(cfg: DeliveryConfig, report_paths: Iterable[str]) -> str:
         raise OrchestratorError(
             "ci_install_missing",
             "Set [ci] install in environments.toml to the command that installs sdlc-orchestrator, for example "
-            "pip install 'sdlc-orchestrator @ git+https://github.com/OWNER/REPO#subdirectory=orchestrator'.")
+            "pip install 'sdlc-orchestrator @ git+https://github.com/MarcusManvinder/spec-kit.git@<commit>#subdirectory=orchestrator'.")
     run = ('sdlc build --version "${{ github.sha }}" --actor ci' if cfg.build
            else "sdlc quality run --actor ci")
     paths = [".specify/orchestrator/logs/", *sorted(set(report_paths))]
