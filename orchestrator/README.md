@@ -127,6 +127,23 @@ pass_env = ["ANTHROPIC_API_KEY"]          # the agent's credential; nothing else
 # cpus = "2"
 ```
 
+Put the values for `pass_env` in the project's state folder, not in the
+project:
+
+```sh
+sdlc isolation env-file                   # creates secrets/agent.env (0600) and prints its path
+# then add lines such as ANTHROPIC_API_KEY=... to that file with your editor
+sdlc isolation status                     # where each pass_env value comes from: agent.env, environment or missing
+```
+
+The file is outside the project, so agents cannot read or change it. Only the
+names listed in `pass_env` are passed to containers; anything else in the file
+stays on this machine. A value in the file takes precedence over the same
+variable in your shell. The file is refused if others can read it or if it is
+a symbolic link. Do not keep agent keys in a `.env` inside the project: the
+container sees the whole project folder. Use a key just for agents, with a
+spending limit, so it can be revoked without touching your own.
+
 ```sh
 sdlc config approve --actor rita
 sdlc isolation check --actor rita         # probes from inside the container; every probe must pass
@@ -150,8 +167,9 @@ Things to know:
 - The image needs `python3` (for the proxy and the probe), `specify` and the
   agent CLI. `orchestrator/isolation/Dockerfile` builds one with Claude Code
   and Spec Kit from this checkout.
-- Agents need an API key (`pass_env`). Your own sign-in on this machine is in
-  your home folder, which the container cannot see.
+- Agents need an API key (`pass_env`, value in `agent.env`). Your own
+  sign-in on this machine is in your home folder, which the container cannot
+  see.
 - A `.venv` made on macOS or Windows does not work in the Linux container.
   Create it with `sdlc isolation exec`, and point validators at it as usual.
 - On macOS and Windows, Docker runs in a virtual machine, so each task

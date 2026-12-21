@@ -142,7 +142,13 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
             if not pinned:
                 return _check("agent isolation", "warn", detail + "; the image is named by tag, which can change",
                               "name the image by digest (image@sha256:...) and run sdlc isolation check")
-            return _check("agent isolation", "ok", detail)
+            _, sources = isolation.pass_env_values(settings, root)
+            missing = [n for n, src in sources.items() if src == "missing"]
+            if missing:
+                return _check("agent isolation", "warn", detail + f"; no value for pass_env: {', '.join(missing)}",
+                              f"add NAME=value lines to {isolation.agent_env_path(root)} (sdlc isolation env-file)")
+            return _check("agent isolation", "ok", detail + (
+                "; pass_env from " + ", ".join(f"{n} ({src})" for n, src in sources.items()) if sources else ""))
         if exception is not None:
             return _check("agent isolation", "error",
                           f"agents run on this machine without isolation (exception by {exception['accepted_by']}:"
