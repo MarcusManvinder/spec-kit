@@ -43,7 +43,7 @@ import time
 import tomllib
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -404,6 +404,31 @@ class Container:
 _HARDENING = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only")
 
 
+def image_speckit(sandbox: "Container") -> dict[str, Any]:
+    """Version and source of ``specify-cli`` inside the agent image, read in a container with no network."""
+    from .speckit.source import INFO_SCRIPT, parse_output
+    offline = Container(replace(sandbox.settings, network="none", allow_hosts=()), sandbox.root, sandbox.docker,
+                        sandbox.state_folder)
+    try:
+        done = offline.run(["python3", "-I", "-c", INFO_SCRIPT], cwd=sandbox.root, timeout=120, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": f"could not run the agent image: {exc}"}
+    return parse_output(done.stdout) or {"error": f"no answer from the agent image (exit {done.returncode}):"
+                                                  f" {done.stderr.strip()[-300:]}"}
+
+
+def speckit_checks(sandbox: "Container") -> list[dict[str, Any]]:
+    """Is the image's Spec Kit from the fork, and the same as the host's?"""
+    from .speckit.source import FORK_REPO, classify, describe, host_info, mismatch
+    image, host = image_speckit(sandbox), host_info()
+    differs = mismatch(host, image)
+    return [{"check": "spec kit in the image is from the fork", "passed": classify(image) == "fork",
+             "detail": f"{describe(image)} (expected {FORK_REPO})"},
+            {"check": "spec kit matches the host", "passed": differs is None,
+             "detail": differs or f"both {describe(host)}"}]
+
+
 def _inside(path: Path, root: Path) -> bool:
     try:
         Path(path).resolve().relative_to(Path(root).resolve())
@@ -542,6 +567,7 @@ def check(engine, root: Path, project_id: str, actor: str) -> dict[str, Any]:
         line = next((ln for ln in done.stdout.splitlines() if ln.startswith("SDLC-PROBE ")), None)
         checks = json.loads(line[len("SDLC-PROBE "):]) if line else []
         problem = None if line else f"the probe did not run (exit {done.returncode}): {done.stderr.strip()[-500:]}"
+        checks += speckit_checks(sandbox)
         result = {"isolated": True, "passed": bool(checks) and all(c["passed"] for c in checks),
                   "checks": checks, "problem": problem, **sandbox.describe()}
     result["all_passed"] = result["passed"]

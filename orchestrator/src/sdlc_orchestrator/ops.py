@@ -61,10 +61,12 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
     add(_guard("audit chain", audit))
 
     def speckit():
-        exe = shutil.which(specify_bin or os.environ.get("SDLC_SPECIFY_BIN") or "specify")
-        if exe is None:
-            return _check("spec kit", "error", "the specify CLI is not on PATH", "install Spec Kit")
-        return _check("spec kit", "ok", exe)
+        from .speckit.source import INSTALL_HINT, describe, host_info, problems
+        info = host_info(specify_bin)
+        found = problems(info, "host")
+        if found:
+            return _check("spec kit", found[0], found[1], INSTALL_HINT)
+        return _check("spec kit", "ok", f"{describe(info)} ({info.get('path')})")
     add(_guard("spec kit", speckit))
 
     def bridge():
@@ -156,6 +158,22 @@ def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
         return _check("agent isolation", "error", "not configured: agents will not run",
                       f"create {isolation.MANIFEST}, approve it, then sdlc isolation check")
     add(_guard("agent isolation", agent_isolation))
+
+    def image_speckit():
+        from . import isolation
+        settings = isolation.load(root)
+        if settings is None or settings.mode != "container":
+            return None
+        from .statedir import ensure_state_dir
+        box = isolation.Container(settings, root, isolation.docker_executable(), ensure_state_dir(root))
+        bad = [c for c in isolation.speckit_checks(box) if not c["passed"]]
+        if bad:
+            return _check("spec kit in agent image", "error", "; ".join(c["detail"] for c in bad),
+                          "rebuild the image with --build-arg SPEC_KIT_REF=<the host's commit>")
+        return _check("spec kit in agent image", "ok", "from the fork and the same as the host")
+    found = _guard("spec kit in agent image", image_speckit)
+    if found:
+        add(found)
 
     def secrets():
         from .statedir import secrets_dir

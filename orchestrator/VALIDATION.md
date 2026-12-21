@@ -14,7 +14,7 @@ is backed by automated tests, which run in the suite on every change.
 
 | Method | What it covers | Result |
 |---|---|---|
-| Unit and component tests | engine, adapter, registry, quality, delivery, intake, notifications, operations, API, server, state folder, protected configuration, isolation, egress proxy | 457 pass |
+| Unit and component tests | engine, adapter, registry, quality, delivery, intake, notifications, operations, API, server, state folder, protected configuration, isolation, egress proxy, Spec Kit source | 471 pass |
 | Integration tests against the real `specify` CLI (1.4.9.dev0 from this checkout) | bridge install and upgrade, task runs, registry dispatch, `sdlc start` through checkpoints, revision and change impact | 5 pass |
 | Before/after regression evidence | every Phase 7 security fix and bug fix | the new tests fail on the old code and pass on the new |
 | Mutation checks | whether the tests actually guard each rule: one rule removed at a time | Phase 5: 9 of 9 caught. Phase 6: 13 of 13. Phase 7: 9 of 10; the survivor was redundant code, now removed |
@@ -76,6 +76,7 @@ how it is enforced:
 | Verification tasks need their own evidence | Tasks that run or verify something must leave a PASS/FAIL record written during the execution; a missing record, no PASS, or any FAIL rejects the task |
 | Agents cannot change orchestrator state from the project folder | The database, token hashes and secrets live in an owner-only state folder outside the project, named from the project's path; old state in the project is never used (`test_what_an_agent_writes_in_the_project_folder_is_not_orchestrator_state`, `test_a_secrets_file_in_the_project_folder_is_never_read`) |
 | Agents run isolated | Agents, validators, quality checks and builds run in a Docker container that sees only the project (`.git` read-only), gets only named variables, and has no network or only an allow-list proxy. Nothing runs without isolation unless an admin records an audited exception (`test_nothing_runs_without_isolation_or_a_recorded_exception`, `test_agents_validators_and_checks_run_in_the_container`, `test_everything_else_is_refused_without_reaching_upstream`). Checked against real Docker: see section 1 |
+| Spec Kit comes from the fork | Both installs of `specify-cli` are read from their own install metadata. `sdlc doctor` reports an error if the host's copy is not a git install from MarcusManvinder/spec-kit, and `doctor` and `sdlc isolation check` fail if the agent image's copy is not from the fork or does not have the same version and commit as the host's (`test_sources_are_classified_by_exact_repository`, `test_problems_and_mismatches`, `test_isolation_check_compares_the_image_with_the_host`). Real Docker: an image built from the fork at the host's commit passes; the earlier image built from a local wheel fails both checks |
 | Agent keys stay out of the project | `pass_env` values come from `secrets/agent.env` in the owner-only state folder (or the orchestrator's environment); only listed names reach the container, never on a command line; the file is refused if others can read it or it is a link (`test_pass_env_values_come_from_the_state_folder_file`, `test_an_agent_env_file_others_can_read_or_a_link_is_refused`). Real Docker: the listed value arrives, an unlisted one does not, the file is not visible in the container |
 | Agents cannot change what judges their work | Configuration and validator scripts are pinned when approved; work is refused while they differ and an execution that changes them fails (`test_an_agent_that_weakens_its_own_validator_does_not_pass`, `test_an_agent_that_writes_orchestrator_configuration_is_stopped`) |
 | No static progress indicators | Every figure is computed per request; there is no stored percentage |
@@ -155,8 +156,11 @@ milliseconds.
 ## 6. Deploying and running
 
 ```sh
-pip install ./orchestrator                     # Python 3.11+, no dependencies outside the stdlib
-cd your-spec-kit-project                       # `specify` on PATH
+REF=<commit or tag>                            # Spec Kit and the orchestrator from the same commit of the fork
+uv tool install specify-cli --from "git+https://github.com/MarcusManvinder/spec-kit.git@$REF"
+uv tool install sdlc-orchestrator --from "git+https://github.com/MarcusManvinder/spec-kit.git@$REF#subdirectory=orchestrator"
+docker build orchestrator/isolation --build-arg SPEC_KIT_REF=$REF -t sdlc-agent
+cd your-spec-kit-project
 sdlc init --name "Customer portal" --actor ana
 sdlc install-bridge
 sdlc token add --actor ana --role admin        # shown once; stored only as a hash

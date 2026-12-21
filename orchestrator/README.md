@@ -110,8 +110,8 @@ planning runs; validators; quality checks; and builds. The container:
 Set it up once per project:
 
 ```sh
-docker build -f orchestrator/isolation/Dockerfile \
-    --build-arg CLAUDE_CODE_VERSION=<version> -t sdlc-agent .   # from the repository root
+docker build orchestrator/isolation --build-arg SPEC_KIT_REF=<commit> \
+    --build-arg CLAUDE_CODE_VERSION=<version> -t sdlc-agent     # Spec Kit from the fork, same commit as the host
 docker images --digests sdlc-agent                              # note the digest
 ```
 
@@ -515,7 +515,7 @@ secrets = ["DATABASE_URL"]
 infra = ["infra/prod"]             # hashed into every deployment
 
 [ci]
-install = "pip install 'sdlc-orchestrator @ git+https://github.com/OWNER/REPO#subdirectory=orchestrator'"
+install = "pip install 'sdlc-orchestrator @ git+https://github.com/MarcusManvinder/spec-kit.git@<commit>#subdirectory=orchestrator'"
 ```
 
 **Builds.** `sdlc build --version V` runs the build command and records the
@@ -736,8 +736,31 @@ sdlc backup --to backups/state-2026-12-08.db
 
 ## Use
 
+Spec Kit and the orchestrator both come from
+[MarcusManvinder/spec-kit](https://github.com/MarcusManvinder/spec-kit). Set
+up the machine once (Python 3.11+, [uv](https://docs.astral.sh/uv/), git and
+Docker), installing both at the same commit:
+
 ```sh
-pip install -e orchestrator          # needs the `specify` CLI on PATH
+REF=<commit or tag>
+uv tool install specify-cli --from "git+https://github.com/MarcusManvinder/spec-kit.git@$REF"
+uv tool install sdlc-orchestrator \
+    --from "git+https://github.com/MarcusManvinder/spec-kit.git@$REF#subdirectory=orchestrator"
+docker build orchestrator/isolation --build-arg SPEC_KIT_REF=$REF -t sdlc-agent   # from a checkout
+```
+
+`specify` is installed twice: on this machine, where `sdlc` uses it to install
+the bridge and read run status, and in the agent image, where task and
+planning runs use it. `sdlc doctor` reports an error if the host's copy does
+not come from the fork (a copy from a package index cannot be shown to), and
+`sdlc isolation check` and `sdlc doctor` fail if the image's copy is not from
+the fork or differs from the host's in version or commit. An editable install
+from a local checkout is reported as a warning, since its origin cannot be
+confirmed.
+
+Then set up each project:
+
+```sh
 cd path/to/spec-kit-project
 sdlc start "what to build" --actor ana   # plan, checkpoints, tasks (Phase 7)
 sdlc install-bridge                  # adds the workflows and step via specify
